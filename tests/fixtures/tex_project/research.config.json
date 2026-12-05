@@ -3,5 +3,6 @@
   "bibs": ["references.bib"],
   "tex": ["main.tex"],
   "plan": "plan.md",
-  "paper": {"title": "Dummy"}
+  "paper": {"title": "Dummy"},
+  "sources": {"method": [], "data": [], "code": []}
 }

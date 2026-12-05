@@ -9,7 +9,7 @@ These rules hold in every project that uses this plugin. A project's own `CLAUDE
 
 ## Project files
 
-Read `research.config.json` at the project root first. It names the files, the Zotero collection, and the local PDF folder. The defaults (created by `/research-init`) are:
+Read `research.config.json` at the project root first. It names the files, the Zotero collection (bound by `zotero.collection_key`), and the local PDF folder. The defaults (created by `/research-init`) are:
 
 | Path | Purpose |
 | --- | --- |
@@ -21,7 +21,8 @@ Read `research.config.json` at the project root first. It names the files, the Z
 | `bib/references_web.bib` | Blogs, docs, theses, tools, datasets |
 | `bib/bib_verification_log.md` | Where each bib entry's metadata came from |
 | the `tex` files (e.g. `main.tex`) | Optional. The paper source. The checker reads these too |
-| the `results` file | Optional. The only source of numbers in the paper |
+| the `results` file (e.g. `results.md`) | Optional. The only source of numbers in the paper. Format: `references/results-format.md` |
+| the `sources` paths | Optional. `sources.method`: files that describe the method, read together with the plan's Method section. `sources.data` and `sources.code`: where figure data and experiment code live |
 | `reviews/` | Optional. Mock reviews saved by `/mock-review` |
 | `worklog.md` | Optional. What each `/revise` round changed or declined |
 | `figures/` | Optional. Figure files and their plotting scripts |
@@ -53,6 +54,7 @@ The library is reached through the plugin's Zotero MCP server: reads go through 
 | Command | Use |
 | --- | --- |
 | `/research-init [--paper]` | Set up a new project (config, docs, bib, Zotero collection). In a directory that already has `.tex` or `.bib` files it adopts them without changing anything. `--paper` adds a LaTeX paper template |
+| `/research-init bind [collection name]` | Check which Zotero collection the project is tied to, or tie it to another one |
 | `/find-gap <topic or claims file>` | Gap check: Zotero library + literature search, written to `checks/` |
 | `/add-papers <ids, DOIs, URLs or query>` | Fetch metadata, write bib + log, add to Zotero metadata-only |
 | `/ingest-check <checks/file.md>` | Bring a check into the plan, verification log and bib, then commit |

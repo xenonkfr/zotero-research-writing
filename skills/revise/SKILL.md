@@ -19,7 +19,7 @@ Follow the `research-rules` skill and `${CLAUDE_PLUGIN_ROOT}/skills/research-rul
 1. `research.config.json`.
 2. The review file. Note every weakness (W1, ...) and question (Q1, ...).
 3. The rubric file and `paper-writing.md`.
-4. Every file in `tex`, the files in `bibs`, and the `results` file.
+4. Every file in `tex`, the files in `bibs`, the `results` file, and the method sources (section 5 of the plan doc and the files in `sources.method`). If `results` is empty or the file is missing, no edit may add or change a number: mark such rows `not_addressed` with the reason "no results file".
 5. `worklog.md` and `decisions.md`, if they exist.
 6. Run `git status --short`. If any file this run may change (the tex files, `decisions.md`, `worklog.md`) has uncommitted changes, stop and ask the user to commit or stash first. Continue only when they are clean, or when the user explicitly says to go on.
 
@@ -39,7 +39,7 @@ Ask the user to confirm the plan before step 3 if any row is a large edit (more 
 Rules:
 
 1. Use Edit on the tex files. Never rewrite a whole file. Never remove `\documentclass` or the preamble.
-2. Numbers come only from the results file. Do not add a number that is not there.
+2. Numbers come only from the results file. Do not add a number that is not there. Method details come only from the plan's Method section and the `sources.method` files.
 3. Cite only keys in the bibs, as `% [@key, loc]`. Write a missing work as `% TODO cite: Author (Exact Title)`. Do not invent an entry.
 4. Do not fabricate results, and do not promise new experiments in the paper.
 5. Keep the limitations. If a weakness shows a real limit, state it in the paper.

@@ -20,7 +20,7 @@ One entry per paper section, in paper order. Each entry has:
 
 - **Goal**: what the section must make the reader believe, in one sentence.
 - **Points**: the claims or steps to make, as short bullets. Each point that rests on a source carries a `[@key, location]` citation, as in the plan.
-- **Uses**: the results, figures (by figure_id) and tables the section relies on. Name the row or key in the results file. If a result does not exist yet, write "pending".
+- **Uses**: the results, figures (by figure_id) and tables the section relies on. Name the row `id` in the results file. If a result does not exist yet, write "pending".
 
 Keep related-work points in two tiers: broad context for the introduction, and close comparisons for Related Work.
 
@@ -37,7 +37,7 @@ Rules:
 
 - `figure_id` is a stable slug that starts with `fig_`, uses lowercase letters, digits and underscores, and never changes once `/figure` has used it. It names the files in `figures/` and the LaTeX label `fig:<figure_id>`.
 - `plot_type` is `plot` (data drawn from a file) or `diagram` (boxes and arrows, no data).
-- `data_source` is a path in the repo, such as a CSV or the results file. For a diagram write `n/a` and say what is drawn.
+- `data_source` is a path in the repo: the results file, or a file under a `sources.data` path such as a CSV. For a diagram write `n/a` and say what is drawn.
 - `objective` says what the figure must show. For a plot, name the chart type.
 - `aspect_ratio` is width:height, e.g. 16:9, 4:3, 1:1. It sets the figure size.
 

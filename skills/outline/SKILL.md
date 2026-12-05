@@ -24,11 +24,12 @@ Do not write LaTeX. Do not edit any plan section except `## Paper outline`.
 
 ## 1. Read the inputs
 
-1. Read `research.config.json`: `plan`, `bibs`, `tex`, `results`, `paper`.
+1. Read `research.config.json`: `plan`, `bibs`, `tex`, `results`, `sources`, `paper`, `zotero`.
 2. Read the plan doc. If it has no research question or contributions yet, stop and tell the user to write them first.
-3. Read the results file if `results` is set and the file exists. If not, note that no results exist; plan results sections as "pending".
-4. List the keys in the bib files.
-5. Read the existing tex files, so the outline matches sections already written.
+3. Read the method sources: section 5 (Method) of the plan doc, and every file in `sources.method`. These are the only description of the method. If both are empty, say so. Plan the Method section as "pending" and tell the user where to write it.
+4. Read the results file if `results` is set and the file exists. If not, note that no results exist; plan results sections as "pending".
+5. List the keys in the bib files.
+6. Read the existing tex files, so the outline matches sections already written.
 
 ## 2. Plan the sections
 
@@ -40,7 +41,7 @@ Do not write LaTeX. Do not edit any plan section except `## Paper outline`.
 
 ## 3. Plan the figures
 
-1. Add a plotting-plan row per figure. Use a `plot` only when a data file exists or is named in the results file. Otherwise plan a `diagram`, or mark the plot pending.
+1. Add a plotting-plan row per figure. Use a `plot` only when its data exists: the results file, or a file under a `sources.data` path. Otherwise plan a `diagram`, or mark the plot pending.
 2. Give each figure a stable `figure_id`. Keep existing ids unchanged.
 
 ## 4. List the citation needs
@@ -49,7 +50,7 @@ Zotero tools are named here in short form. The full tool name is `mcp__plugin_zo
 
 1. List every dataset, baseline, metric, method and foundational model the paper will name, as `Author (Exact Title)`.
 2. Check each against the bib keys. Mark matches `in bib: <key>`.
-3. For the rest, search the Zotero collection (`zotero_search_items`, then `zotero_semantic_search`). If found there but not in the bib, open the item and mark it `missing` with a note to run `/add-papers`. Do not invent a key.
+3. For the rest, search the project's Zotero collection, the one in `zotero.collection_key` (`zotero_search_items`, then `zotero_semantic_search`). If found there but not in the bib, open the item and mark it `missing` with a note to run `/add-papers`. Do not invent a key.
 4. If the Zotero tools fail to connect, ask the user to open Zotero desktop. Do not mark items missing from the bib alone.
 5. Open the source before you write its title and author. Never guess either.
 6. Put works dated after `paper.cutoff_date` under "Concurrent work".

@@ -8,9 +8,15 @@ Several rules are adapted from Google's PaperOrchestra (Apache-2.0, https://gith
 
 ## Numbers
 
-- Every number in the paper comes from the `results` file. Use the exact values in it. Do not round, estimate or recall a number.
+- Every number in the paper comes from the `results` file (format: `results-format.md`). Use the exact values in it. Do not round, estimate or recall a number.
 - If `results` is empty, or the file does not exist, write no number at all. Leave a comment `% TODO results: <what is needed>` where the number belongs, and tell the user. This is not a citation problem: never use the `TODO cite` marker for it.
 - Plotted values must also match the `results` file. Check them before saving a figure.
+
+## Method
+
+- The method is described in two places: section 5 (Method) of the plan doc, and the files listed in `sources.method`. Read both before writing about the method or the setup.
+- Write only what they state. If a detail the paper needs is missing, leave `% TODO method: <what is needed>` and tell the user. Do not fill it in from what such systems usually do.
+- `sources.data` and `sources.code` say where figure data and experiment code live. The writing skills read them; they do not run experiment code.
 
 ## No over-claiming
 

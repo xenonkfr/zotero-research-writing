@@ -5,6 +5,11 @@
   "bibs": ["bib/references_papers.bib", "bib/references_web.bib"],
   "tex": [],
   "results": "",
+  "sources": {
+    "method": [],
+    "data": [],
+    "code": []
+  },
   "strict": false,
   "verified_claim_docs": ["plan.md"],
   "claim_line_exempt_prefixes": ["**Legend", "**How this", "| Item"],

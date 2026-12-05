@@ -16,7 +16,13 @@ Zotero tools are named here in short form. The full tool name is `mcp__plugin_zo
 - **A `checks/` file**: take the works in its "New prior work" table. Ask the user which to add if there are more than 5.
 - **A search query**: search the Zotero library first (`zotero_semantic_search`), then arXiv/Crossref as in the `find-gap` skill. Show the user a short candidate table (title, year, venue, one line of relevance) and add only the ones they pick.
 
-Read `research.config.json` for the bib files, the Zotero collection and the PDF folder.
+Read `research.config.json` for the bib files, the Zotero collection (`zotero.collection`, `zotero.collection_key`) and the PDF folder.
+
+**Check the binding before the first write.** Run `zotero_search_collections` with the configured name and confirm that a collection with the configured key is among the results.
+
+- Key and name both match: go on.
+- The key is empty, or no collection has it, or its name differs: stop. Tell the user what you found and to run `/research-init bind`. Do not add anything.
+- If the user asks you to create the missing collection here instead, create it, write its key to `zotero.collection_key`, and say so in the report.
 
 ## 2. For each work
 
@@ -25,10 +31,9 @@ Read `research.config.json` for the bib files, the Zotero collection and the PDF
 3. **Bib entry.** Write it to the papers bib (papers, preprints) or the web bib (everything else), with a fresh key. These are the files in `bibs` of `research.config.json`: the papers bib is the first one, the web bib the second if there is one, unless the user says otherwise.
 4. **Log row.** Append to `bib/bib_verification_log.md`: key, where the metadata came from, identifier.
 5. **Zotero.** Add the item to the configured collection, metadata only:
-   - DOI: `zotero_add_by_doi(doi, collections=[<collection>], attach_mode="none", if_exists="file")`
-   - arXiv: `zotero_add_by_url(url="https://arxiv.org/abs/<id>", ..., attach_mode="none", if_exists="file")`
+   - DOI: `zotero_add_by_doi(doi, collections=["<collection_key>"], attach_mode="none", if_exists="file")`
+   - arXiv: `zotero_add_by_url(url="https://arxiv.org/abs/<id>", collections=["<collection_key>"], attach_mode="none", if_exists="file")`
    - Web source: add with `zotero_add_by_url`, make the dated snapshot, and link it, as in `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/web-snapshots.md`.
-   If the configured collection does not exist yet, ask before creating it.
 
 Never upload a PDF. Never use `zotero_add_by_bibtex`; it has attached PDFs despite `attach_mode="none"`.
 

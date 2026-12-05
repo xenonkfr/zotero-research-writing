@@ -25,7 +25,8 @@ Read `research.config.json`. Then read:
 2. every file in `bibs`
 3. the `results` file, if set
 4. the outline in the `plan` doc, if there is one
-5. the compiled PDF, if it exists. Look next to the main tex file (the first in `tex`), for example `main.pdf`. Read it with the Read tool and its `pages` parameter, at most 20 pages per call. If there is no PDF, say so in the review header.
+5. the method sources: section 5 (Method) of the plan doc and every file in `sources.method`, if set
+6. the compiled PDF, if it exists. Look next to the main tex file (the first in `tex`), for example `main.pdf`. Read it with the Read tool and its `pages` parameter, at most 20 pages per call. If there is no PDF, say so in the review header.
 
 If `tex` is empty, stop and tell the user to run `/research-init` or set `tex`.
 
@@ -37,14 +38,15 @@ If `$ARGUMENTS` names a focus, spend extra effort there, but still cover every s
 
 Check at least these:
 
-1. Each number in the text against the results file. Quote any mismatch.
-2. Claims stronger than the evidence.
-3. Missing or thin limitations.
-4. Claims with no `\cite`, and cites whose `% [@key, loc]` comment does not fit the claim.
-5. Post-cutoff papers (after `paper.cutoff_date`) used as baselines.
-6. Figures and tables: faithful to the results, placed before the Conclusion.
-7. If `paper.anonymous` is true: author names, affiliations, emails, acknowledgments, funding, identifying URLs, first-person self-citations.
-8. If `paper.page_limit` is set: whether the paper fits.
+1. Each number in the text against the results file. Quote any mismatch. If `results` is not set, say that no number could be checked, and list the numbers the paper states.
+2. The method as the paper describes it against the method sources. Quote any step the paper states that they do not.
+3. Claims stronger than the evidence.
+4. Missing or thin limitations.
+5. Claims with no `\cite`, and cites whose `% [@key, loc]` comment does not fit the claim.
+6. Post-cutoff papers (after `paper.cutoff_date`) used as baselines.
+7. Figures and tables: faithful to the results, placed before the Conclusion.
+8. If `paper.anonymous` is true: author names, affiliations, emails, acknowledgments, funding, identifying URLs, first-person self-citations.
+9. If `paper.page_limit` is set: whether the paper fits.
 
 ## 3. Write the review
 

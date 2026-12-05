@@ -8,12 +8,19 @@ Zotero tools are named here in short form. The full tool name is `mcp__plugin_zo
 - PDFs are **linked files** in a synced folder (e.g. Google Drive), managed by a file plugin such as Attanger or ZotMoov. The folder for the current project is `zotero.pdf_folder` in `research.config.json`; files are usually named `Author - Year - Title.pdf`.
 - Zotero's online file storage is not used (the free tier is 300 MB, and uploaded copies collide with the linked files after sync).
 
+## Which collection
+
+- A project is tied to one collection by `zotero.collection_key` in `research.config.json`. The key is the binding. `zotero.collection` is the name people see, and it can go stale if the collection is renamed in Zotero.
+- Pass the key wherever a tool takes a collection: `collections=["<collection_key>"]` and `zotero_get_collection_items(collection_key=...)`. A name can match several collections; a key cannot.
+- If the key is empty, or a call says the collection does not exist, stop and tell the user to run `/research-init bind`. Do not fall back to the name, and do not file items without a collection.
+- `/research-init bind` verifies the binding. `/research-init bind <name>` changes it.
+
 ## Adding items
 
 1. Check for an existing item first: `zotero_search_items` by title or DOI, or `zotero_search_by_citation_key` if Better BibTeX is installed.
 2. Add with the most specific tool:
-   - DOI: `zotero_add_by_doi(doi=..., collections=[<collection>], attach_mode="none", if_exists="file")`
-   - arXiv: `zotero_add_by_url(url="https://arxiv.org/abs/<id>", collections=[...], attach_mode="none", if_exists="file")`
+   - DOI: `zotero_add_by_doi(doi=..., collections=["<collection_key>"], attach_mode="none", if_exists="file")`
+   - arXiv: `zotero_add_by_url(url="https://arxiv.org/abs/<id>", collections=["<collection_key>"], attach_mode="none", if_exists="file")`
    - Web page: `zotero_add_by_url` the same way, then link the dated snapshot (see `web-snapshots.md`).
 3. Do **not** use `zotero_add_by_bibtex` for new items: it has attached Unpaywall PDFs even with `attach_mode="none"`.
 4. Never call attachment upload tools. Never call `zotero_add_from_file` on a PDF outside the linked folder: that uploads the file.

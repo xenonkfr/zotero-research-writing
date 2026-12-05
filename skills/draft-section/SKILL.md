@@ -30,24 +30,25 @@ The rules that matter most here:
 
 ## 1. Read the inputs
 
-1. Read `research.config.json`: `plan`, `bibs`, `tex`, `results`, `paper`.
+1. Read `research.config.json`: `plan`, `bibs`, `tex`, `results`, `sources`, `paper`, `zotero`.
 2. Find the section: grep `\section` in the `tex` files and in files they `\input`. If it is not there, ask the user where it goes.
 3. Read the `## Paper outline` entry for this section in the plan doc. If there is no outline, tell the user to run `/outline` first and stop.
 4. Read the results file if `results` is set and the file exists.
-5. List the bib keys and the files in `figures/`.
+5. If the section describes the method or the setup: read the method sources: section 5 (Method) of the plan doc, and every file in `sources.method`. These are the only description of the method. If both are empty, say so.
+6. List the bib keys and the files in `figures/`.
 
 ## 2. Gather sources
 
 Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`.
 
-1. For each point in the outline entry, find its source in the Zotero collection first (`zotero_search_items`, `zotero_get_item_fulltext`, `zotero_read_pdf_pages`). Fetch from the web only if it is not there.
+1. For each point in the outline entry, find its source in the project's Zotero collection first, the one in `zotero.collection_key` (`zotero_search_items`, `zotero_get_item_fulltext`, `zotero_read_pdf_pages`). Fetch from the web only if it is not there.
 2. Open each source and read the part you cite before you cite it. A title or abstract from memory is not enough.
 3. If the Zotero tools fail to connect, ask the user to open Zotero desktop.
 
 ## 3. Write
 
 1. Use Edit for every change, inside this section only. Keep text already written unless the user asks to change it. Never rewrite the whole file.
-2. Write plain academic prose. Describe the method as the plan and sources support it. Use math only where the plan supplies it.
+2. Write plain academic prose. Describe the method only as the plan's Method section and the `sources.method` files state it. Use math only where they supply it. If they do not cover something the section needs, do not fill the gap: write `% TODO method: <what is needed>` and tell the user.
 3. Cite with `\cite{key}` for keys in the bib files. Put the location comment `% [@key, loc]` on the same line as the `\cite` or on a comment line directly above it, where loc is the section, table or page you read. For several keys in one `\cite`, list each: `% [@a, Sec. 2; @b, Table 1]`. If you cannot open the source, do not cite it. Write `% TODO cite: Author (Exact Title)` instead, or ask the user.
 4. For a work that is not in the bib, write `% TODO cite: Author (Exact Title)`. Do not write a `\cite` for it.
 5. Results numbers: use only values in the results file, copied exactly. If `results` is empty or the file is missing, write no numbers. Write `% TODO results: <what is needed>`.

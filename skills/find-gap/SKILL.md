@@ -22,7 +22,7 @@ The user's library is the cheapest and most trusted source. Zotero tools are nam
 
 - Check `zotero_get_search_database_status`. If semantic search is installed, run `zotero_semantic_search` with 3–6 phrasings per claim (run `zotero_update_search_database` first if the database is empty or stale). If it is not installed, use `zotero_search_items` with keyword phrasings instead and record that in Limits.
 - If the Zotero tools fail to connect, ask the user to open Zotero desktop; do not skip the library search silently.
-- `zotero_get_collection_items` on the configured collection for a full list.
+- `zotero_get_collection_items` with `zotero.collection_key` from `research.config.json` for a full list. If the key is empty or the call fails, tell the user to run `/research-init bind`, and record in Limits that the collection was not listed.
 - For each hit that bears on a claim, read the relevant part (`zotero_get_item_fulltext`, or `zotero_read_pdf_pages` for page-exact locations) and note the exact location.
 - Look at `zotero_find_related_papers` on the 2–3 closest items for leads.
 

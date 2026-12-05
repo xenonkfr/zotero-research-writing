@@ -2,5 +2,7 @@
   "docs": ["plan.md", "verification.md"],
   "bibs": ["bib/references_papers.bib", "bib/references_web.bib"],
   "verified_claim_docs": ["plan.md"],
-  "non_citation_urls": ["https://venue.example.org/cfp"]
+  "non_citation_urls": ["https://venue.example.org/cfp"],
+  "results": "",
+  "sources": {"method": [], "data": [], "code": []}
 }
