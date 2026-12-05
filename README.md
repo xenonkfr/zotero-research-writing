@@ -5,18 +5,27 @@ A Claude Code plugin for source-verified research on top of Zotero:
 - **Find research gaps.** It searches your Zotero collection first, then arXiv, Crossref, Semantic Scholar and venue pages, and writes a dated check with a verdict per novelty claim.
 - **Find and store papers.** It builds BibTeX entries from fetched metadata (never from memory), logs where each came from, and files each work in Zotero as metadata only. Your PDF manager stores the PDFs as linked files.
 - **Keep claims checkable.** Every claim is written as `[Name](url) [@key, location]`, and a stdlib-only checker gates every commit.
+- **Write LaTeX papers with verified citations.** Outline, draft, figures, mock review, revise and format check, with every `\cite` tied to a bib entry and every number tied to a results file. Adapted from Google Research's PaperOrchestra.
 
 ## Components
 
 | Component | Type | What it does |
 | --- | --- | --- |
 | `research-rules` | Skill (auto) | Citation format, legend, source rules, Zotero storage rules |
-| `/research-init [title]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection |
+| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
 | `/find-gap <topic or file>` | Skill (command) | Gap and prior-work check → `checks/YYYY-MM-DD-<topic>.md` (read-only) |
 | `/add-papers <ids, DOIs, URLs, query>` | Skill (command) | Metadata → bib entry → log row → Zotero, metadata only |
 | `/ingest-check <file>` | Skill (command) | Check → bib, Zotero, `verification.md`, chosen plan edits, `decisions.md` → checker → one commit |
-| `/check-citations [--fix]` | Skill (command) | Runs `scripts/check_citations.py` and fixes FAIL lines |
+| `/check-citations [--fix]` | Skill (command) | Runs `scripts/check_citations.py` on the Markdown docs and the `.tex` files, and fixes FAIL lines |
+| `/outline [focus]` | Skill (command) | Writes the "Paper outline" in the plan: section plan, plotting plan, citation needs. No LaTeX |
+| `/draft-section <section>` | Skill (command) | Writes one section of the LaTeX, citing only bib keys and using numbers only from the results file |
+| `/figure <figure_id>` | Skill (command) | Makes one figure from the outline's plotting plan, as code in the repo plus rendered output |
+| `/mock-review [focus]` | Skill (command) | Writes a critical mock review of the paper to `reviews/YYYY-MM-DD.md`. It cannot edit the paper |
+| `/revise <reviews/file.md>` | Skill (command) | Answers one review with targeted edits and logs each change in `worklog.md` |
+| `/format-check` | Skill (command) | Checks the compile log, page count and anonymity, and fixes layout only |
 | `zotero` | MCP server | [zotero-mcp-server](https://pypi.org/project/zotero-mcp-server/): local reads through Zotero desktop, writes through the web API |
+
+The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise`, `/format-check`) are user-only (`disable-model-invocation`): Claude does not start them on its own. `research-rules` loads automatically, and `/check-citations` can also be run by the model.
 
 ## Setup on each computer
 
@@ -29,16 +38,17 @@ A Claude Code plugin for source-verified research on top of Zotero:
 3. **Python 3** on PATH, for the citation checker.
 4. **Install the plugin** in Claude Code:
    ```
-   /plugin marketplace add xenonkfr/zotero-research-plugin
-   /plugin install zotero-research@zotero-research-marketplace
+   /plugin marketplace add C:/path/to/zotero-research-writing
+   /plugin install zotero-research@zotero-research-writing-marketplace
    ```
-   For a local clone, give the folder path instead of `owner/repo`.
+   Give the folder where you cloned this repo. If the original `zotero-research` marketplace is also installed, both provide a plugin named `zotero-research`, so enable only one of them at a time.
 5. **Plugin options.** On enable, Claude Code asks for:
    - `zotero_api_key`: create one at zotero.org/settings/keys with library read/write access. It is marked sensitive, so it goes to the OS credential store, not to a file.
    - `zotero_library_id`: the numeric "userID for use in API calls" on the same page.
 
    To change them later: `claude plugin configure zotero-research`.
 6. If you already have a user-level `zotero` MCP server in `~/.claude.json`, remove it (`claude mcp remove zotero -s user`) so that only one server runs.
+7. **For paper writing (optional).** A TeX distribution with `latexmk` or `pdflatex` (e.g. MiKTeX or TeX Live), for `/format-check` and TikZ figures. Python with `matplotlib`, for `/figure` plots. Graphviz `dot` is also optional.
 
 ## Using it in a project
 
@@ -54,18 +64,71 @@ Project settings live in `research.config.json`:
 
 | Key | Meaning |
 | --- | --- |
+| `plan` | The plan doc, where `/outline` writes the paper outline |
 | `docs` | Files the checker reads |
 | `bibs` | BibTeX files |
+| `tex` | `.tex` files the checker reads (`\input` and `\include` are followed). Empty means no tex checks |
+| `results` | The file that holds every number the paper may use |
+| `strict` | `true`: a citation with no location is a FAIL, not backlog |
 | `verified_claim_docs` | Files where a ✓ line must cite a key |
 | `claim_line_exempt_prefixes` | Line starts exempt from the ✓ rule (legend, table headers) |
 | `non_citation_urls` | Venue and CFP links that are not sources |
 | `venues` | Venues `/find-gap` scans for accepted papers |
+| `paper.venue` | Target venue |
+| `paper.page_limit` | Page limit for `/format-check` (0 = no limit) |
+| `paper.cutoff_date` | Papers published after it are concurrent work, not baselines |
+| `paper.anonymous` | `true` writes the paper for double-blind review |
 | `zotero.collection`, `zotero.collection_key`, `zotero.pdf_folder` | Where this project's items and PDFs live |
+
+Without `tex`, the checker behaves exactly as in v0.1.0.
+
+## Writing a paper
+
+```
+/research-init "My Paper" --paper  # or run /research-init in an existing paper repo to adopt it
+/outline
+/add-papers <works the outline lists as missing>
+/figure fig_accuracy
+/draft-section "Related Work"
+/mock-review
+/revise reviews/<date>.md
+/format-check
+/check-citations                   # before each commit
+```
+
+Citations in `.tex` use the same location rule as the Markdown docs. Put `% [@key, loc]` on the same line as a `\cite` or directly above it, or write `\cite[loc]{key}`. A `% TODO cite: Author (Exact Title)` comment marks a source that is not in the bib yet. The checker fails on it, so it blocks commits.
+
+Key rules:
+
+- Numbers come only from the `results` file. With no results, the skill leaves a `% TODO results:` comment and writes no number.
+- Limitations are stated plainly, not hidden.
+- If a reviewer asks for an experiment that was not run, the skill does not add it. It logs the request and the reason in `decisions.md`.
+- `paper.anonymous` switches the author block, acknowledgments and self-citation style.
+
+`/mock-review` has Edit and Write disallowed, so it cannot touch the paper. It writes only a new `reviews/YYYY-MM-DD.md` through `scripts/save_review.py`, which never overwrites a file (it adds `-2`, `-3`, and so on). If that Bash call is denied, it prints the review so you can save it yourself.
 
 ## Rules it enforces
 
 Facts come only from sources opened in the session. Bib entries are built from fetched metadata and logged. Files in `checks/` are never edited after commit. Web sources get a dated PDF snapshot. Zotero gets metadata only: no file uploads, and you run **Find Available PDFs** in Zotero desktop. Full text: `skills/research-rules/`.
 
+## Tests
+
+`python -m unittest` from the repo root (stdlib only).
+
 ## License
 
-MIT
+MIT (`LICENSE`), except the files adapted from PaperOrchestra, which are under Apache-2.0 (`LICENSE-APACHE`).
+
+Files adapted from PaperOrchestra (Google Research), each with its source in the PaperOrchestra repo:
+
+- `skills/outline/SKILL.md`: `methods/prompts/outline_agent.py`
+- `skills/draft-section/SKILL.md`: `methods/prompts/section_writing_agent.py`
+- `skills/figure/SKILL.md`: `methods/prompts/outline_agent.py`, `methods/agents/plotting_agent.py`
+- `skills/mock-review/SKILL.md`: `autoraters/agent_review.py`
+- `skills/revise/SKILL.md`: `methods/agents/content_refinement_agent.py`, `methods/prompts/content_refinement_agent.py`
+- `skills/format-check/SKILL.md`: `methods/agents/content_refinement_agent.py` (formatting prompt)
+- `skills/research-rules/references/outline-format.md`: `methods/prompts/outline_agent.py`
+- `skills/research-rules/references/paper-writing.md`: `methods/prompts/content_refinement_agent.py`, `methods/prompts/literature_review_agent.py`, `methods/prompts/section_writing_agent.py`
+- `skills/research-rules/references/review-rubric.md`: `autoraters/agent_review.py`, `methods/prompts/content_refinement_agent.py`
+
+The `templates/paper` LaTeX template is not derived from PaperOrchestra. No PaperOrchestra `.sty`, `.bst` or `.cls` file is included.
