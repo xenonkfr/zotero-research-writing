@@ -29,11 +29,56 @@ Example: `[TraceScope](https://arxiv.org/abs/2604.21840) [@zhang2026tracescope, 
 | Other link differing from the key's `url`/`howpublished` | WARN |
 | Line with ✓ in a `verified_claim_docs` file and no `[@key]` or `verification.md` pointer | FAIL |
 | Duplicate bib key, unbalanced braces | FAIL |
-| Citation with no location | INFO (backlog) |
+| Citation with no location | INFO (backlog), FAIL with `strict: true` |
+| `\cite` key in a `tex` file not in any bib file | FAIL |
+| `% TODO cite: ...` comment in a `tex` file | FAIL |
+| Configured `tex` file missing | FAIL |
+| `\input` or `\include` target not found | WARN |
+| `\nocite{*}` | Counts as citing every entry |
+| Commented-out `\cite` | Ignored |
 | Bib entry never cited | INFO |
 
 Lines starting with a prefix in `claim_line_exempt_prefixes` (legend and table header lines) are exempt from the ✓ rule.
 
-## When drafting LaTeX
+## LaTeX
 
-Each `[@key, location]` becomes `\cite{key}`. The location stays in the verification record, not the paper.
+This section applies to the files listed in `tex` in `research.config.json`. Each `\cite` needs a location, written in one of these ways.
+
+A comment directly above the `\cite` (a block of comment lines is fine):
+
+```
+% [@zhang2026tracescope, Sec. 5.5]
+Prior work traces agent calls~\cite{zhang2026tracescope}.
+```
+
+A comment on the same line:
+
+```
+Prior work traces agent calls~\cite{zhang2026tracescope}. % [@zhang2026tracescope, Sec. 5.5]
+```
+
+The optional argument of `\cite` (standard LaTeX; with natbib, the second of two optional arguments), for one key only. The text in `[...]` is the location:
+
+```
+\cite[Sec. 3]{zhang2026tracescope}
+```
+
+Several keys: one comment that gives a location for every key.
+
+```
+% [@a, Sec. 2; @b, Table 1]
+Both report this~\cite{a,b}.
+```
+
+A source that is not in the bib yet:
+
+```
+% TODO cite: Zhang (Exact Title of the Paper)
+```
+
+- The checker reads `\cite`, `\citep`, `\citet`, `\citeauthor` and `\nocite`, follows `\input` and `\include`, and handles a command that wraps over several lines.
+- A cite counts as located only if every key in it has a location.
+- A `TODO cite` marker is a FAIL until you replace it with a `\cite` and its location comment.
+- `\nocite{*}` counts as citing every bib entry.
+- A cite inside a comment (after an unescaped `%`) is ignored.
+- Keys cited in the tex files count as cited, so they do not show as uncited.

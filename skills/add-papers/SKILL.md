@@ -20,7 +20,7 @@ Read `research.config.json` for the bib files, the Zotero collection and the PDF
 
 1. **Duplicates.** Check the bib files for the DOI, arXiv id or URL, and Zotero (`zotero_search_items` by title or DOI). If it is already in both, report it and skip it.
 2. **Metadata.** Fetch it (Crossref, arXiv API, publisher BibTeX, or the page). For arXiv works, also look up a published version on Crossref by title and prefer it, keeping the `eprint` field.
-3. **Bib entry.** Write it to the papers bib (papers, preprints) or the web bib (everything else), with a fresh key.
+3. **Bib entry.** Write it to the papers bib (papers, preprints) or the web bib (everything else), with a fresh key. These are the files in `bibs` of `research.config.json`: the papers bib is the first one, the web bib the second if there is one, unless the user says otherwise.
 4. **Log row.** Append to `bib/bib_verification_log.md`: key, where the metadata came from, identifier.
 5. **Zotero.** Add the item to the configured collection, metadata only:
    - DOI: `zotero_add_by_doi(doi, collections=[<collection>], attach_mode="none", if_exists="file")`

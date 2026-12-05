@@ -1,8 +1,8 @@
 ---
 name: check-citations
-description: This skill should be used when the user asks to "check citations", "run the citation check", "validate the bib", "is the plan citation-clean", runs /check-citations, or before any commit that changes plan, verification or bib files in a project with research.config.json. It runs the plugin's citation checker and fixes what it reports.
+description: This skill should be used when the user asks to "check citations", "run the citation check", "validate the bib", "is the plan citation-clean", "check the \cite keys in the paper", runs /check-citations, or before any commit that changes plan, verification, bib or configured .tex files in a project with research.config.json. It runs the plugin's citation checker on the Markdown docs and the LaTeX paper, and fixes what it reports.
 argument-hint: "[--fix]"
-allowed-tools: Bash(python:*), Bash(python3:*), Read, Edit, Grep
+allowed-tools: Bash(python *check_citations.py*), Bash(python3 *check_citations.py*), Read, Edit, Grep
 ---
 
 # Check citations
@@ -24,7 +24,11 @@ Use `python3` if `python` is not found. The script needs only the standard libra
   - **does not match eprint**: the arXiv link points to a different paper than the key. Open both and fix whichever is wrong.
   - **✓ claim with no [@key]**: cite the source with a location, or point to the `verification.md` section that verified it.
   - **duplicate key / unbalanced braces**: fix the bib file.
-- `WARN` lines (a URL differs from the bib URL): report them; fix only if the link is wrong.
-- `INFO` backlog (citations without a location): fix only if `$ARGUMENTS` contains `--fix`, by opening each source and adding the location.
+  - **`<file>:<line>: unknown key \cite{<key>}`** (tex): check the spelling against the bib files, or add the paper with the `add-papers` skill. Never delete a `\cite` to make the checker pass without asking the user.
+  - **`<file>:<line>: TODO cite marker: <text>`** (tex): add the paper (with the `add-papers` skill, from fetched metadata), then replace the marker with a `\cite` and a `% [@key, location]` comment after opening the source.
+  - **`<rel>: tex missing`**: a file in `tex` does not exist. Fix the path in `research.config.json`, or create the file if it is meant to exist.
+  - **`<entry>: citation has no location (strict)`**: `strict` is true, so the backlog is a FAIL. Open each source and add the location (Markdown `[@key, loc]`, or a tex comment or `\cite[loc]{key}`).
+- `WARN` lines: report them. A URL that differs from the bib URL needs a fix only if the link is wrong. `\input target not found: x` means a file named in `\input` or `\include` is missing; check the path.
+- `INFO` backlog (citations without a location, in Markdown or tex): fix only if `$ARGUMENTS` contains `--fix`, by opening each source and adding the location.
 
 Never edit files in `checks/`. Rerun until PASS, then report.
