@@ -1,0 +1,278 @@
+# zotero-research: end-to-end guide
+
+This guide takes you from an empty folder to a checked paper. It covers:
+
+1. [One-time setup on each computer](#1-one-time-setup-on-each-computer)
+2. [Start a project](#2-start-a-project)
+3. [Tie the project to a Zotero collection](#3-tie-the-project-to-a-zotero-collection)
+4. [Where everything lives](#4-where-everything-lives)
+5. [Literature flow: gaps, papers, verified claims](#5-literature-flow)
+6. [Paper flow: outline to formatted PDF](#6-paper-flow)
+7. [Adopt an existing paper repo](#7-adopt-an-existing-paper-repo)
+8. [The commit gate](#8-the-commit-gate)
+9. [What the output looks like](#9-what-the-output-looks-like)
+10. [Troubleshooting](#10-troubleshooting)
+
+Commands are typed in Claude Code. The README has the reference tables; this file has the order to do things in.
+
+## 1. One-time setup on each computer
+
+1. **Zotero desktop** with a linked-file manager (Attanger or ZotMoov), set to store PDFs as linked files in a synced folder. In Zotero settings → Advanced, turn on *Allow other applications on this computer to communicate with Zotero*.
+2. **Zotero MCP server**: `uv tool install "zotero-mcp-server[semantic]"` (or `pipx install ...`). It must be on your PATH as `zotero-mcp`.
+3. **Python 3.9 or newer**, on your PATH as `python`.
+4. **The plugin**:
+   ```
+   /plugin marketplace add xenonkfr/zotero-research-writing
+   /plugin install zotero-research@zotero-research-writing-marketplace
+   ```
+5. **Plugin options.** Claude Code asks for your Zotero API key and numeric library ID, both from zotero.org/settings/keys. Change them later with `/plugin configure zotero-research@zotero-research-writing-marketplace`.
+6. For paper writing only: a TeX distribution (`latexmk` or `pdflatex`), and `matplotlib` for plots.
+
+**Verify the setup** before starting a project:
+
+| Check | How | Good result |
+| --- | --- | --- |
+| MCP server is installed | `zotero-mcp version` in a terminal | A version number |
+| Claude Code sees the server | `/mcp` | `zotero` is listed as connected |
+| Zotero is reachable | Open Zotero desktop, then ask Claude "list my Zotero collections" | Your collections, with keys |
+| Python is found | `python --version` | 3.9 or newer |
+
+## 2. Start a project
+
+In an empty folder (or your project folder):
+
+```
+/research-init My Project            # research project
+/research-init "My Paper" --paper    # the same, plus a LaTeX paper template
+```
+
+It asks up to five things in one message: the Zotero collection name, the PDF folder, venues to watch, whether to make a git repository, and where your method notes, data and code are. You can skip the last three.
+
+What it creates:
+
+| File | What it is for |
+| --- | --- |
+| `research.config.json` | All project settings. Every command reads it first |
+| `plan.md` | The research plan: problem, related work, questions, contributions, method, evaluation. The single source of truth |
+| `decisions.md` | One dated row per decision, with the reason |
+| `verification.md` | Dated fact-check passes on the plan |
+| `checks/` | One file per gap check. Never edited after commit |
+| `bib/references_papers.bib`, `bib/references_web.bib` | BibTeX, built from fetched metadata |
+| `bib/bib_verification_log.md` | Where each bib entry's metadata came from |
+| `CLAUDE.md` | A short pointer to the rules, for Claude |
+| `main.tex`, `references.bib`, `results.md` | Only with `--paper`: the paper, its placeholder bib, and the results file |
+
+It never overwrites a file that exists.
+
+## 3. Tie the project to a Zotero collection
+
+A project belongs to exactly one Zotero collection. Three keys in `research.config.json` record it:
+
+```json
+"zotero": {
+  "collection": "My Paper",
+  "collection_key": "AB12CD34",
+  "pdf_folder": "D:/Zotero_Library/My Paper"
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `collection_key` | **The binding.** Zotero's 8-character key for the collection. Every command that reads or files items uses it |
+| `collection` | The collection's name, for people. It can go stale if you rename the collection in Zotero |
+| `pdf_folder` | The folder on this computer where that collection's linked PDFs are |
+
+**New collection.** `/research-init` creates one with the name you give (default: the project title) and writes its key.
+
+**Existing collection.** Give its exact name when `/research-init` asks. It finds the collection, tells you how many items it holds, and writes its key. If several collections share the name, it lists them with their parent collection and asks which.
+
+**Check the binding at any time:**
+
+```
+/research-init bind
+```
+
+It reports the name in the config, the name in Zotero, the key, the item count, and whether the PDF folder exists. It tells you if the collection was renamed, deleted, or never bound, and changes nothing unless you say yes.
+
+**Point the project at another collection:**
+
+```
+/research-init bind "Other Collection"
+```
+
+It shows the old and new name and key, waits for your yes, edits only the `zotero` keys, updates the line in `CLAUDE.md`, and logs the change in `decisions.md`. It does not move any Zotero item. Drag items between collections in Zotero desktop if you want them in both.
+
+**On a second computer** the key is the same, because it comes from your Zotero library. Only `pdf_folder` may differ. Edit that one line by hand.
+
+`/add-papers` checks the binding before it writes anything. If the key is empty or no longer exists, it stops and sends you to `/research-init bind`, so papers are never filed in the wrong place.
+
+## 4. Where everything lives
+
+| What | Where | Set by | Who writes it | Who reads it |
+| --- | --- | --- | --- | --- |
+| Research questions, contributions | `plan.md`, sections 3 and 4 | `plan` | You | `/find-gap`, `/outline` |
+| **Method** | `plan.md` section 5, plus any files in `sources.method` (design notes, a methods draft) | `plan`, `sources.method` | You | `/outline`, `/draft-section`, `/mock-review`, `/revise` |
+| **Results** (every number in the paper) | `results.md` | `results` | You, from your experiments | `/outline`, `/draft-section`, `/mock-review`, `/revise` |
+| Raw data, experiment logs | Your own folders, e.g. `data/` | `sources.data` | You | `/figure` (as a figure's `data_source`) |
+| Experiment code | Your own folders, e.g. `code/` | `sources.code` | You | Named in the results file. Never run by the plugin |
+| Paper outline | `plan.md`, section "Paper outline" | fixed heading | `/outline` | `/draft-section`, `/figure`, `/mock-review` |
+| Paper source | `main.tex` and what it `\input`s | `tex` | `/draft-section`, `/revise`, `/format-check`, you | the checker, `/mock-review` |
+| Figures and their scripts | `figures/<figure_id>.*` | fixed | `/figure` | `/draft-section` |
+| Reviews | `reviews/YYYY-MM-DD.md` | fixed | `/mock-review` | `/revise` |
+| Revision log | `worklog.md` | fixed | `/revise` | `/revise` |
+| Gap checks | `checks/YYYY-MM-DD-<topic>.md` | fixed | `/find-gap` | `/ingest-check`, `/add-papers` |
+| Bib entries | `bib/*.bib`, `references.bib` | `bibs` | `/add-papers` | the checker, every writing command |
+| Source PDFs | The Zotero collection and `zotero.pdf_folder` | `zotero` | Zotero desktop (Find Available PDFs) | every command that cites |
+
+A paper project's config, filled in:
+
+```json
+{
+  "title": "My Paper",
+  "plan": "plan.md",
+  "docs": ["plan.md", "verification.md"],
+  "bibs": ["bib/references_papers.bib", "bib/references_web.bib", "references.bib"],
+  "tex": ["main.tex"],
+  "results": "results.md",
+  "sources": {
+    "method": ["notes/method.md"],
+    "data": ["data/"],
+    "code": ["code/"]
+  },
+  "paper": {"venue": "ExampleConf 2027", "page_limit": 8, "cutoff_date": "2026-09-01", "anonymous": true},
+  "zotero": {"collection": "My Paper", "collection_key": "AB12CD34", "pdf_folder": "D:/Zotero_Library/My Paper"}
+}
+```
+
+**The method has two homes** because some people keep it in the plan and some in separate notes. Use either or both. The writing commands state only what those files state. Where the paper needs a detail they lack, the command leaves `% TODO method: ...` and tells you.
+
+**The results file is yours to fill.** One row per number, each with a stable `id`:
+
+```
+## Accuracy on ExampleBench
+
+Source: `data/accuracy.csv`, made by `python code/eval.py --split test` on 2026-01-15.
+
+| id | method | dataset | metric | value | unit | n | note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| acc_ours_eb | Ours | ExampleBench | accuracy | 81.4 | % | 5 seeds | mean; std 0.6 |
+```
+
+A number that is not in this file does not go in the paper. The command leaves `% TODO results: ...` instead. Full format: `skills/research-rules/references/results-format.md`.
+
+The checker warns when `results` or a `sources` path is set but missing, so a moved folder shows up at once.
+
+## 5. Literature flow
+
+```
+/find-gap "our novelty claims"          # 1
+/add-papers <arXiv ids, DOIs or URLs>   # 2
+/ingest-check checks/<date>-<topic>.md  # 3
+/check-citations                        # 4
+```
+
+1. **`/find-gap`** turns your claims into short, testable sentences, searches your Zotero collection first, then arXiv, Crossref, Semantic Scholar and venue pages, and writes one new file in `checks/` with a verdict per claim. It changes nothing else.
+2. **`/add-papers`** fetches metadata for each work, writes the bib entry and a log row, and adds the item to your Zotero collection as metadata only. Then **you** select the new items in Zotero desktop → right-click → **Find Available PDFs**, so your file manager stores the PDFs as linked files.
+3. **`/ingest-check`** brings the check into the project: it adds the check's new works, writes a dated section in `verification.md`, asks which suggested plan edits to apply, applies them with a `decisions.md` row, runs the checker, and makes one commit. You start it yourself; Claude does not start it on its own, because it commits.
+4. **`/check-citations`** runs the checker and fixes FAIL lines. Add `--fix` to also fill in missing locations by opening each source.
+
+Every claim in the plan is written `[Name](url) [@key, location] ✓`, where the location is the section, table, figure or page that supports it.
+
+## 6. Paper flow
+
+Do these first, by hand. The commands depend on them and do not write them for you:
+
+- **Write the plan.** Sections 3 (research questions), 4 (contributions) and 5 (method) of `plan.md`. `/outline` stops if the questions or contributions are missing.
+- **Fill `results.md`** with the numbers you have. Without it the commands write no numbers.
+- **Set the paper keys** in `research.config.json` if you know them: `paper.venue`, `paper.page_limit`, `paper.cutoff_date`, `paper.anonymous`.
+
+Then:
+
+```
+/outline                               # 1
+/add-papers <works marked missing>     # 2
+/figure fig_accuracy                   # 3
+/draft-section "Related Work"          # 4
+/mock-review                           # 5
+/revise reviews/<date>.md              # 6
+/format-check                          # 7
+```
+
+1. **`/outline`** writes the "Paper outline" section of the plan: a section plan, a plotting plan (one row per figure, with its data source), and the list of works to cite, each marked `in bib` or `missing`.
+2. **`/add-papers`** for the missing works. Run Find Available PDFs afterwards.
+3. **`/figure <figure_id>`** writes `figures/<id>.py`, renders the figure, checks it against the data, and offers to insert it. Its data must be the results file or a file under `sources.data`.
+4. **`/draft-section <name>`** writes one section, inside that section only. It cites only keys in the bib, writes a `% [@key, location]` comment beside each `\cite`, and copies numbers only from the results file. Repeat per section.
+5. **`/mock-review`** writes a critical review to `reviews/<date>.md`. It cannot edit the paper.
+6. **`/revise reviews/<date>.md`** answers one review with targeted edits, shows the diff, and logs every change in `worklog.md`. Requests it cannot meet (an experiment you did not run) go in `decisions.md`, not into the paper.
+7. **`/format-check`** compiles, checks the log, the page limit and anonymity, and fixes layout only.
+
+Steps 5 and 6 can repeat. All of these are commands you start; Claude does not start them on its own. Each one runs the checker at the end and none of them commits unless you ask.
+
+Markers the commands leave for you:
+
+| Marker in the `.tex` | Meaning | How to clear it |
+| --- | --- | --- |
+| `% TODO cite: Author (Exact Title)` | A source that is not in the bib. The checker FAILS on it | `/add-papers`, then redraft that citation |
+| `% TODO results: ...` | A number the results file does not hold | Add the row to `results.md`, then redraft |
+| `% TODO method: ...` | A method detail neither the plan nor `sources.method` states | Write it there, then redraft |
+
+## 7. Adopt an existing paper repo
+
+In a folder that already has `.tex` or `.bib` files:
+
+```
+/research-init adopt
+```
+
+It finds the main `.tex` files and the bib files they use, writes `research.config.json` to match, creates only the files that are missing, binds the Zotero collection, and runs the checker. It never changes an existing file. The one exception is filling an empty `zotero.collection_key` in a config that already exists.
+
+Expect a backlog of "citations have no location yet". That is normal for an adopted paper and is not a failure. Clear it over time with `/check-citations --fix`, or leave it.
+
+If the paper's FAIL lines cannot be fixed yet, turn the commit gate off for this project (next section) so Claude can still commit.
+
+## 8. The commit gate
+
+The plugin installs a hook. When Claude is about to run `git commit` inside a project that has a `research.config.json`, the hook runs the citation checker first. If the checker reports FAIL, the commit is blocked and Claude is shown the FAIL lines.
+
+- It does nothing in folders without a `research.config.json`.
+- It only covers commits Claude runs. Commits you type in your own terminal are not checked.
+- It needs `python` on your PATH. If only `python3` exists, the hook cannot start and commits are not gated.
+- To turn it off for one project, add `"commit_gate": false` to `research.config.json`.
+
+## 9. What the output looks like
+
+The checker, on a project with problems:
+
+```
+bib entries: 5 (bib/references_papers.bib, bib/references_web.bib)
+WARN  plan.md:10: https://example.org/other differs from the URL in lee2019agents
+INFO  2 citations have no location yet (backlog):
+       plan.md:6: lee2019agents
+       verification.md:4: web2022doc
+INFO  1 bib entries never cited: nguyen2021unused
+FAIL  plan.md:7: unknown key [@ghost2000]
+FAIL  plan.md:8: link without [@key]: https://docs.example.com/guide
+FAIL  plan.md:9: https://arxiv.org/abs/2002.99999 does not match eprint of park2018arxiv (1801.00001)
+FAIL  plan.md:11: ✓ claim with no [@key] or verification.md pointer
+RESULT: FAIL
+```
+
+FAIL blocks a commit. WARN is for you to look at. INFO is backlog. For scripts and CI, `python scripts/check_citations.py --json` prints the same result as one JSON object, and the exit code is 0 for PASS, 1 for FAIL and 2 for a bad command line.
+
+A gap check (`checks/<date>-<topic>.md`) has five parts: a verdict per claim (open, partly covered, covered), the new prior work with the location of the relevant passage, notes on works already cited, suggested plan edits (not applied), and the limits of the search (every query with its hit count).
+
+## 10. Troubleshooting
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| Zotero tools are missing in Claude Code | `zotero-mcp` is not on PATH, or the plugin is disabled | Run `zotero-mcp version`; check `/mcp` and `/plugin` |
+| Reads fail, "cannot connect" | Zotero desktop is closed, or the local API is off | Open Zotero; settings → Advanced → allow other applications |
+| Reads work, adding a paper fails | Wrong API key, key without write access, or wrong library ID | `/plugin configure zotero-research@zotero-research-writing-marketplace` |
+| Two sets of Zotero tools | A user-level `zotero` MCP server is also set up | `claude mcp remove zotero -s user` |
+| Two plugins named `zotero-research` | Another marketplace also provides one | `/plugin`, then disable one of them |
+| `/add-papers` stops at "check the binding" | The collection was renamed or deleted, or the key is empty | `/research-init bind` |
+| `/find-gap` says semantic search is not installed | The MCP server was installed without the `semantic` extra | Reinstall with `"zotero-mcp-server[semantic]"` |
+| `WARN results: ... not found` | `results` or a `sources` path points to a file that moved | Fix the path in `research.config.json` |
+| `FAIL ...: not valid UTF-8` | A bib or doc was saved in another encoding | Save it as UTF-8 |
+| Claude's commits are blocked | The checker reports FAIL | Run `/check-citations`; or set `"commit_gate": false` |
+| `/mock-review` or `/format-check` stops at once | `tex` is empty in the config | Set `"tex": ["main.tex"]` |

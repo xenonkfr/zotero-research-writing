@@ -7,13 +7,16 @@ A Claude Code plugin for source-verified research on top of Zotero:
 - **Keep claims checkable.** Every claim is written as `[Name](url) [@key, location]`, and a stdlib-only checker gates every commit.
 - **Write LaTeX papers with verified citations.** Outline, draft, figures, mock review, revise and format check, with every `\cite` tied to a bib entry and every number tied to a results file. Adapted from Google's [PaperOrchestra](https://github.com/google-research/paper-orchestra).
 
+New here? The [end-to-end guide](docs/GUIDE.md) walks through setup, tying a project to a Zotero collection, where results and methods live, and both workflows in order.
+
 ## Components
 
 | Component | Type | What it does |
 | --- | --- | --- |
 | `research-rules` | Skill (auto) | Citation format, legend, source rules, Zotero storage rules |
-| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
-| `/find-gap <topic or file>` | Skill (command) | Gap and prior-work check → `checks/YYYY-MM-DD-<topic>.md` (read-only) |
+| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template and `results.md`. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
+| `/research-init bind [collection]` | Skill (command) | Checks which Zotero collection the project is tied to, or ties it to another one |
+| `/find-gap <topic or file>` | Skill (command) | Gap and prior-work check → one new file, `checks/YYYY-MM-DD-<topic>.md`. Changes nothing else |
 | `/add-papers <ids, DOIs, URLs, query>` | Skill (command) | Metadata → bib entry → log row → Zotero, metadata only |
 | `/ingest-check <file>` | Skill (command) | Check → bib, Zotero, `verification.md`, chosen plan edits, `decisions.md` → checker → one commit |
 | `/check-citations [--fix]` | Skill (command) | Runs `scripts/check_citations.py` on the Markdown docs and the `.tex` files, and fixes FAIL lines |
@@ -23,9 +26,10 @@ A Claude Code plugin for source-verified research on top of Zotero:
 | `/mock-review [focus]` | Skill (command) | Writes a critical mock review of the paper to `reviews/YYYY-MM-DD.md`. It cannot edit the paper |
 | `/revise <reviews/file.md>` | Skill (command) | Answers one review with targeted edits and logs each change in `worklog.md` |
 | `/format-check` | Skill (command) | Checks the compile log, page count and anonymity, and fixes layout only |
+| commit gate | Hook | Before Claude runs `git commit` in a project with `research.config.json`, runs the checker and blocks the commit on FAIL |
 | `zotero` | MCP server | [zotero-mcp-server](https://pypi.org/project/zotero-mcp-server/): local reads through Zotero desktop, writes through the web API |
 
-The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise`, `/format-check`) are user-only (`disable-model-invocation`): Claude does not start them on its own. `research-rules` loads automatically, and `/check-citations` can also be run by the model.
+The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise`, `/format-check`) and `/ingest-check` are user-only (`disable-model-invocation`): Claude does not start them on its own. `/ingest-check` is the only command that commits. `research-rules` loads automatically. Claude may start `/research-init`, `/find-gap`, `/add-papers` and `/check-citations` when you ask for what they do. When Claude starts `/check-citations` on its own it fixes FAIL lines, and it fills in missing locations only if you asked for `--fix`.
 
 ## Setup on each computer
 
@@ -35,7 +39,7 @@ The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review
    uv tool install "zotero-mcp-server[semantic]"
    ```
    (or `pipx install "zotero-mcp-server[semantic]"`). The `semantic` extra enables `zotero_semantic_search`, which `/find-gap` uses.
-3. **Python 3** on PATH, for the citation checker.
+3. **Python 3.9 or newer** on PATH as `python`, for the citation checker and the commit gate. Standard library only.
 4. **Install the plugin** in Claude Code:
    ```
    /plugin marketplace add xenonkfr/zotero-research-writing
@@ -49,6 +53,8 @@ The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review
    To change them later: `/plugin configure zotero-research@zotero-research-writing-marketplace`.
 6. If you already have a user-level `zotero` MCP server in `~/.claude.json`, remove it (`claude mcp remove zotero -s user`) so that only one server runs.
 7. **For paper writing (optional).** A TeX distribution with `latexmk` or `pdflatex` (e.g. MiKTeX or TeX Live), for `/format-check` and TikZ figures. Python with `matplotlib`, for `/figure` plots. Graphviz `dot` is also optional.
+
+To check the setup, and for what to do when something does not connect, see the guide: [verify the setup](docs/GUIDE.md#1-one-time-setup-on-each-computer) and [troubleshooting](docs/GUIDE.md#10-troubleshooting).
 
 ## Using it in a project
 
@@ -68,7 +74,9 @@ Project settings live in `research.config.json`:
 | `docs` | Files the checker reads |
 | `bibs` | BibTeX files |
 | `tex` | `.tex` files the checker reads (`\input` and `\include` are followed). Empty means no tex checks |
-| `results` | The file that holds every number the paper may use |
+| `results` | The file that holds every number the paper may use (e.g. `results.md`) |
+| `sources.method` | Files that describe the method, read together with the plan's Method section |
+| `sources.data`, `sources.code` | Where figure data and experiment code live |
 | `strict` | `true`: a citation with no location is a FAIL, not backlog |
 | `verified_claim_docs` | Files where a ✓ line must cite a key |
 | `claim_line_exempt_prefixes` | Line starts exempt from the ✓ rule (legend, table headers) |
@@ -78,11 +86,31 @@ Project settings live in `research.config.json`:
 | `paper.page_limit` | Page limit for `/format-check` (0 = no limit) |
 | `paper.cutoff_date` | Papers published after it are concurrent work, not baselines |
 | `paper.anonymous` | `true` writes the paper for double-blind review |
-| `zotero.collection`, `zotero.collection_key`, `zotero.pdf_folder` | Where this project's items and PDFs live |
+| `zotero.collection_key` | The Zotero collection this project is tied to. Check or change it with `/research-init bind` |
+| `zotero.collection`, `zotero.pdf_folder` | That collection's name, and the local folder with its linked PDFs |
+| `commit_gate` | `false` turns the commit gate off for this project |
 
-Without `tex` (and without `strict`), the checker prints the same output as v0.1.0, except for the bug fixes: indented bib entries are now read, and a bad config or a trailing `--root` gives a clean FAIL instead of a traceback.
+Example for a paper project:
+
+```json
+{
+  "title": "My Paper",
+  "plan": "plan.md",
+  "docs": ["plan.md", "verification.md"],
+  "bibs": ["bib/references_papers.bib", "bib/references_web.bib", "references.bib"],
+  "tex": ["main.tex"],
+  "results": "results.md",
+  "sources": {"method": ["notes/method.md"], "data": ["data/"], "code": ["code/"]},
+  "paper": {"venue": "ExampleConf 2027", "page_limit": 8, "cutoff_date": "2026-09-01", "anonymous": true},
+  "zotero": {"collection": "My Paper", "collection_key": "AB12CD34", "pdf_folder": "D:/Zotero_Library/My Paper"}
+}
+```
+
+Without `tex`, `strict`, `results` and `sources`, the checker prints the same output as v0.1.0, except for the bug fixes listed in the [changelog](CHANGELOG.md). `--json` prints the result as one JSON object. Exit codes: 0 PASS, 1 FAIL, 2 bad command line.
 
 ## Writing a paper
+
+Before the first command, write the research questions, contributions and method in the plan, and put the numbers you have in `results.md`. The commands read these and do not write them. The [guide](docs/GUIDE.md#6-paper-flow) explains each step.
 
 ```
 /research-init "My Paper" --paper  # or run /research-init in an existing paper repo to adopt it
@@ -93,7 +121,7 @@ Without `tex` (and without `strict`), the checker prints the same output as v0.1
 /mock-review
 /revise reviews/<date>.md
 /format-check
-/check-citations                   # before each commit
+/check-citations                   # any time; the commit gate also runs the checker
 ```
 
 Citations in `.tex` use the same location rule as the Markdown docs. Put `% [@key, loc]` on the same line as a `\cite` or directly above it, or write `\cite[loc]{key}`. A `% TODO cite: Author (Exact Title)` comment marks a source that is not in the bib yet. The checker fails on it, so it blocks commits.
@@ -101,6 +129,7 @@ Citations in `.tex` use the same location rule as the Markdown docs. Put `% [@ke
 Key rules:
 
 - Numbers come only from the `results` file. With no results, the skill leaves a `% TODO results:` comment and writes no number.
+- The method comes only from the plan's Method section and the `sources.method` files. A missing detail becomes a `% TODO method:` comment.
 - Limitations are stated plainly, not hidden.
 - If a reviewer asks for an experiment that was not run, the skill does not add it. It logs the request and the reason in `decisions.md`.
 - `paper.anonymous` switches the author block, acknowledgments and self-citation style.
@@ -111,9 +140,19 @@ Key rules:
 
 Facts come only from sources opened in the session. Bib entries are built from fetched metadata and logged. Files in `checks/` are never edited after commit. Web sources get a dated PDF snapshot. Zotero gets metadata only: no file uploads, and you run **Find Available PDFs** in Zotero desktop. Full text: `skills/research-rules/`.
 
+## What the plugin runs and sends
+
+- **Zotero.** The `zotero-mcp` server reads your library through Zotero desktop on `localhost:23119`, and writes item metadata and collections through `api.zotero.org` with your API key. It never uploads files.
+- **Literature lookups.** `/find-gap` and `/add-papers` query `export.arxiv.org`, `arxiv.org`, `api.crossref.org`, `doi.org` and `api.semanticscholar.org`, and may open venue pages and run web searches. Queries contain your search terms and paper identifiers.
+- **Local scripts.** `scripts/check_citations.py` (reads the files named in the config), `scripts/save_review.py` (writes one new file in `reviews/`) and `scripts/commit_gate.py` (the hook). All are standard-library Python.
+- **`/figure`** runs the plotting scripts it writes under `figures/` without asking each time, and may run `dot` and `pdflatex`. It does not run your experiment code.
+- Your API key is stored in the OS credential store. It is not written to any project file.
+
 ## Tests
 
-`python -m unittest` from the repo root (stdlib only).
+- `python -m unittest` from the repo root (stdlib only).
+- `claude plugin validate --strict .` checks the manifests, the hook and the skills.
+- `claude plugin eval . --scaffold` runs the eval suite in `evals/` with the Zotero server mocked. It starts real Claude sessions, so it uses tokens.
 
 ## License
 

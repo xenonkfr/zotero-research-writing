@@ -1,0 +1,40 @@
+# Changelog
+
+## 0.3.0 (2026-12-05)
+
+Added
+
+- `/research-init bind [collection]` checks which Zotero collection a project is tied to, or ties it to another one. The collection key is the binding; `/add-papers` checks it before writing.
+- `sources` block in `research.config.json` (`method`, `data`, `code`). The writing skills read `sources.method` together with the plan's Method section.
+- A defined results-file format, and a `results.md` starter with `/research-init --paper`.
+- Commit gate: a hook that runs the checker before Claude runs `git commit` and blocks the commit on FAIL. `"commit_gate": false` turns it off for a project.
+- Checker: `--json` output; WARN for a bib entry that cannot be read and for a `results` or `sources` path that is set but missing.
+- `docs/GUIDE.md`, an end-to-end guide. `NOTICE`. An eval suite in `evals/`. CI on Linux and Windows.
+
+Changed
+
+- `/ingest-check` is user-only, because it commits.
+- Skills are allowed to run only the bundled checker script, not any command that names it.
+- The paper template's heading is "Related Work".
+- `.mcp.json` uses the `mcpServers` wrapper. `plugin.json` declares `homepage`, `repository` and `network.hosts`.
+
+Fixed
+
+- Checker: a bib or doc that is not UTF-8 gives a FAIL line instead of a traceback.
+- Checker: a duplicate bib key no longer replaces the first entry.
+- Checker: the ✓ rule accepts a pointer to any other configured doc, not only the literal `verification.md`.
+- Checker: an unknown option exits 2 instead of being ignored.
+- Checker: escaped braces in a bib file no longer count as unbalanced.
+- `/add-papers` pointed to reference files by a path that did not resolve after a marketplace install.
+- The documented command to change plugin options was wrong.
+
+## 0.2.0 (2026-12-05)
+
+- Paper-writing skills adapted from PaperOrchestra: `/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise`, `/format-check`.
+- Checker: opt-in `.tex` support (`tex`), strict mode (`strict`), indented bib entries, and a clean FAIL for a bad config or a trailing `--root`.
+- `/research-init --paper` and adopt mode. IEEEtran paper template.
+- Separate marketplace; MIT and Apache-2.0 licensing.
+
+## 0.1.0 (2026-12-04)
+
+- First version: `research-rules`, `/research-init`, `/find-gap`, `/add-papers`, `/ingest-check`, `/check-citations`, and the Zotero MCP server configuration.
