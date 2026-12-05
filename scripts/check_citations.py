@@ -1,9 +1,10 @@
 """Check that every claim in the planning docs is traceable to a bib entry.
 
-Usage: python check_citations.py [--root DIR]
+Usage: python check_citations.py [--root DIR] [--json]
 The project root is the nearest directory (from --root or cwd, walking up)
 that holds research.config.json. Exit code 1 if any FAIL (2 for a bad
-command line). Stdlib only.
+command line, including an unknown option). --json prints one JSON object
+instead of the text report. Stdlib only.
 The checker reads only the files listed in the config (docs, bibs, tex) and
 the files those tex files \\input or \\include; checks/ is never read unless
 someone lists it.
@@ -18,7 +19,12 @@ research.config.json keys used here:
   non_citation_urls     links that are not citations (venue / CFP pages)
   tex                   (opt-in) .tex files to check, relative to the root, e.g. ["main.tex"]
   strict                (opt-in) true: a citation with no location is a FAIL, not backlog
-Other keys (plan, results, paper, ...) are ignored.
+  results, sources      (opt-in) paths the paper draws on; a path that is set but
+                        missing is a WARN. Their contents are not read.
+Other keys (plan, paper, zotero, ...) are ignored.
+
+A line with ✓ in a verified_claim_docs file needs a [@key], a non-citation link,
+or a pointer: the name of another configured doc (by default verification.md).
 
 Tex rules (only when "tex" is non-empty):
   - \\input{x} / \\include{x} are followed (".tex" added; tried from the root, then
@@ -38,6 +44,8 @@ Tex rules (only when "tex" is non-empty):
     comment, and cites inside \\iffalse or comment environments still count. Other
     commands (\\citealp, \\parencite, \\textcite, ...) are not checked.
 """
+import argparse
+import bisect
 import json
 import os
 import re
@@ -54,7 +62,9 @@ ARXIV = re.compile(r"arxiv\.org/abs/(\d{4}\.\d{4,5})")
 URL_FIELD = re.compile(r"(?:url|howpublished)\s*=\s*\{(?:\\url\{)?([^}]+)\}", re.I)
 EPRINT_FIELD = re.compile(r"eprint\s*=\s*\{([^}]+)\}", re.I)
 BIB_ENTRY = re.compile(r"^[ \t]*@(\w+)\s*\{\s*([^,\s]+)\s*,", re.M)
+BIB_START = re.compile(r"^[ \t]*@(\w+)\s*[{(]", re.M)
 BIB_SKIP = {"string", "preamble", "comment"}
+BRACE = re.compile(r"(?<!\\)(?:\\\\)*([{}])")  # a brace that is not escaped as \{ or \}
 TEX_CITE = re.compile(r"\\(cite|citep|citet|citeauthor|nocite)\*?\s*((?:\[[^\]]*\]\s*){0,2})\{([^}]*)\}")
 TEX_OPT = re.compile(r"\[([^\]]*)\]")
 TEX_INPUT = re.compile(r"\\(?:input|include)\s*\{([^}]*)\}")
@@ -63,6 +73,23 @@ TODO_CITE = re.compile(r"%\s*TODO\s+cite", re.I)
 
 class ConfigError(Exception):
     pass
+
+
+class UsageError(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):  # argparse would print usage to stderr and exit
+        raise UsageError(message)
+
+
+def read_utf8(path):
+    """The file's text, or None if it is not valid UTF-8."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def find_root(start):
@@ -86,9 +113,18 @@ def load_config(root):
         ok = v is None or (isinstance(v, list) and all(isinstance(x, str) for x in v)) or (k == "tex" and isinstance(v, str))
         if not ok or (k != "tex" and k in cfg and v is None):
             raise ConfigError(f'{CONFIG_NAME}: "{k}" must be a list of strings')
+    results = cfg.get("results") or ""
+    if not isinstance(results, str):
+        raise ConfigError(f'{CONFIG_NAME}: "results" must be a string')
+    sources = cfg.get("sources") or {}
+    if not isinstance(sources, dict) or not all(
+            isinstance(v, list) and all(isinstance(x, str) for x in v) for v in sources.values()):
+        raise ConfigError(f'{CONFIG_NAME}: "sources" must be an object of string lists')
     docs = cfg.get("docs", ["plan.md", "verification.md"])
     tex = cfg.get("tex") or []
     return {
+        "results": results,
+        "sources": sources,
         "docs": docs,
         "bibs": cfg.get("bibs", ["bib/references_papers.bib", "bib/references_web.bib"]),
         "verified_claim_docs": cfg.get("verified_claim_docs", docs[:1]),
@@ -103,22 +139,31 @@ def norm(url):
     return url.rstrip("/").lower()
 
 
-def parse_bibs(root, bibs):
+def parse_bibs(root, bibs, warns=None):
     entries, fails = {}, []
+    warns = [] if warns is None else warns
     for rel in bibs:
         path = root / rel
         if not path.is_file():
             fails.append(f"{rel}: bib file missing")
             continue
-        text = path.read_text(encoding="utf-8")
-        if text.count("{") != text.count("}"):
+        text = read_utf8(path)
+        if text is None:
+            fails.append(f"{rel}: not valid UTF-8 (save the file as UTF-8)")
+            continue
+        braces = BRACE.findall(text)
+        if braces.count("{") != braces.count("}"):
             fails.append(f"{rel}: unbalanced braces")
         starts = [m for m in BIB_ENTRY.finditer(text) if m.group(1).lower() not in BIB_SKIP]
+        unread = sum(m.group(1).lower() not in BIB_SKIP for m in BIB_START.finditer(text)) - len(starts)
+        if unread > 0:
+            warns.append(f"{rel}: {unread} entry start(s) not read (expected '@type{{key,')")
         for i, m in enumerate(starts):
             body = text[m.end(): starts[i + 1].start() if i + 1 < len(starts) else len(text)]
             key = m.group(2)
             if key in entries:
                 fails.append(f"{rel}: duplicate key {key}")
+                continue  # the first entry stays the one that links are checked against
             ep = EPRINT_FIELD.search(body)
             entries[key] = {
                 "file": rel,
@@ -178,9 +223,12 @@ def scan_tex(root, path, entries, state):
                 rest = ("%" + com)[m.end():].strip().lstrip(":").strip()
                 state["fails"].append(f"{rel}:{n}: TODO cite marker: {rest}")
     text = "\n".join(code)
+    starts = [0]
+    for c in code[:-1]:
+        starts.append(starts[-1] + len(c) + 1)
 
     def line_of(off):
-        return text.count("\n", 0, off) + 1
+        return bisect.bisect_right(starts, off)
 
     def escaped(off):
         k = off
@@ -229,34 +277,58 @@ def scan_tex(root, path, entries, state):
                 state["no_loc"].append(f"{rel}:{start}: {key}")
 
 
-def main(argv):
-    if "--root" in argv and argv.index("--root") + 1 >= len(argv):
-        print("FAIL  --root needs a directory")
+def stop(message, code, as_json):
+    """Report an error that ends the run before any file is checked."""
+    if as_json:
+        print(json.dumps({"result": "FAIL", "fails": [message]}, ensure_ascii=False, indent=2))
+    else:
+        print(f"FAIL  {message}")
         print("RESULT: FAIL")
-        return 2
-    start = Path(argv[argv.index("--root") + 1]) if "--root" in argv else Path.cwd()
+    return code
+
+
+def main(argv):
+    parser = Parser(prog="check_citations.py", add_help=False)
+    parser.add_argument("--root")
+    parser.add_argument("--json", action="store_true")
+    try:
+        args = parser.parse_args(argv)
+    except UsageError as e:
+        as_json = "--json" in argv
+        if "--root" in str(e) and "expected one argument" in str(e):
+            return stop("--root needs a directory", 2, as_json)
+        return stop(f"bad command line: {e} (usage: check_citations.py [--root DIR] [--json])", 2, as_json)
+    start = Path(args.root) if args.root is not None else Path.cwd()
     root = find_root(start.resolve())
     if root is None:
-        print(f"FAIL  no {CONFIG_NAME} found in {start} or its parents (run /research-init)")
-        print("RESULT: FAIL")
-        return 1
+        return stop(f"no {CONFIG_NAME} found in {start} or its parents (run /research-init)", 1, args.json)
     try:
         cfg = load_config(root)
     except ConfigError as e:
-        print(f"FAIL  {e}")
-        print("RESULT: FAIL")
-        return 1
+        return stop(str(e), 1, args.json)
     non_cite = {norm(u) for u in cfg["non_citation_urls"]}
 
-    entries, fails = parse_bibs(root, cfg["bibs"])
     warns, used, no_loc = [], set(), []
+    entries, fails = parse_bibs(root, cfg["bibs"], warns)
+
+    if cfg["results"] and not (root / cfg["results"]).exists():
+        warns.append(f"results: {cfg['results']} not found")
+    for kind, paths in cfg["sources"].items():
+        warns.extend(f"sources.{kind}: {p} not found" for p in paths if not (root / p).exists())
 
     for doc in cfg["docs"]:
         path = root / doc
         if not path.is_file():
             fails.append(f"{doc}: doc missing")
             continue
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = read_utf8(path)
+        if text is None:
+            fails.append(f"{doc}: not valid UTF-8 (save the file as UTF-8)")
+            continue
+        lines = text.splitlines()
+        # A ✓ line may point to another configured doc instead of citing a key.
+        pointers = [d for d in cfg["docs"] if d != doc] or ["verification.md"]
+        pointer_name = "verification.md" if "verification.md" in pointers else " / ".join(pointers)
         for n, line in enumerate(lines, 1):
             where = f"{doc}:{n}"
             for c in CITE.finditer(line):
@@ -286,11 +358,11 @@ def main(argv):
                     warns.append(f"{where}: {url} differs from the URL in {key}")
 
             if "✓" in line and doc in cfg["verified_claim_docs"]:
-                ok = CITE.search(line) or "verification.md" in line or any(
+                ok = CITE.search(line) or any(p in line for p in pointers) or any(
                     norm(u) in non_cite for u in LINK.findall(line))
                 # Legend and header lines define the symbol rather than claim a fact.
                 if not ok and not line.startswith(cfg["exempt_prefixes"]):
-                    fails.append(f"{where}: ✓ claim with no [@key] or verification.md pointer")
+                    fails.append(f"{where}: ✓ claim with no [@key] or {pointer_name} pointer")
 
     tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc}
     for rel in cfg["tex"]:
@@ -304,6 +376,19 @@ def main(argv):
         fails.extend(f"{x}: citation has no location (strict)" for x in no_loc)
 
     unused = sorted(set(entries) - used)
+    if args.json:
+        print(json.dumps({
+            "result": "FAIL" if fails else "PASS",
+            "root": root.as_posix(),
+            "bibs": cfg["bibs"],
+            "bib_entries": len(entries),
+            "tex_files": tex["files"],
+            "fails": fails,
+            "warns": warns,
+            "no_location": no_loc,
+            "uncited": unused,
+        }, ensure_ascii=False, indent=2))
+        return 1 if fails else 0
     print(f"bib entries: {len(entries)} ({', '.join(cfg['bibs'])})")
     if cfg["tex"]:
         print(f"tex files: {', '.join(tex['files']) or '-'}")

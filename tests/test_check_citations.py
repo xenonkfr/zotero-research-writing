@@ -75,6 +75,7 @@ class ByteIdentity(Tmp):
         cfg = json.loads(cfgp.read_text(encoding="utf-8"))
         cfg.update({"plan": "plan.md", "results": "results/", "paper": {"title": "x"}, "tex": []})
         cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+        (root / "results").mkdir()  # a results path that exists adds no output
         old = run(OLD, "--root", str(FIX / "md_project"))
         new = run(NEW, "--root", str(root))
         self.assertEqual((old[0], old[1]), (new[0], new[1]))
@@ -375,6 +376,112 @@ class NewBibAndTexCases(Tmp):
         code, out = self.tex("\\newcommand{\\mycite}[1]{\\cite{#1}}\n% [@a, Sec. 1]\nText~\\cite{a}.\n")
         self.assertEqual(code, 0)
         self.assertFalse([l for l in out if "#1" in l])
+
+
+class V030Fixes(Tmp):
+    def go(self, *args):
+        code, out, err = run(NEW, "--root", str(self.tmp), *args)
+        self.assertNotIn(b"Traceback", err)
+        return code, lines(out)
+
+    def fails(self, out):
+        return [l for l in out if l.startswith("FAIL")]
+
+    def test_bib_not_utf8_is_clean_fail(self):
+        self.project({}, {"bibs": ["refs.bib", "latin.bib"]})
+        (self.tmp / "latin.bib").write_bytes(b"@article{m, author={M\xfcller}}\n")
+        code, out = self.go()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.fails(out), ["FAIL  latin.bib: not valid UTF-8 (save the file as UTF-8)"])
+        self.assertEqual(out[0], "bib entries: 3 (refs.bib, latin.bib)")
+
+    def test_doc_not_utf8_is_clean_fail(self):
+        self.project({}, {"docs": ["plan.md"]})
+        (self.tmp / "plan.md").write_bytes(b"caf\xe9 [@a, p. 1]\n")
+        code, out = self.go()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.fails(out), ["FAIL  plan.md: not valid UTF-8 (save the file as UTF-8)"])
+
+    def test_duplicate_key_keeps_first_entry(self):
+        # The link matches the first entry's eprint. If the duplicate replaced it, the link would FAIL too.
+        self.project(
+            {"one.bib": "@article{k, eprint={1111.11111}}\n", "two.bib": "@article{k, eprint={2222.22222}}\n",
+             "plan.md": "[K](https://arxiv.org/abs/1111.11111) [@k, p. 1]\n"},
+            {"docs": ["plan.md"], "bibs": ["one.bib", "two.bib"]})
+        code, out = self.go()
+        self.assertEqual(self.fails(out), ["FAIL  two.bib: duplicate key k"])
+
+    def test_claim_pointer_uses_configured_docs(self):
+        files = {"plan.md": "Checked \u2713 see notes/verify.md, pass 2\nBare \u2713 claim\n", "notes/verify.md": "x\n"}
+        self.project(files, {"docs": ["plan.md", "notes/verify.md"], "verified_claim_docs": ["plan.md"]})
+        code, out = self.go()
+        self.assertEqual(self.fails(out), ["FAIL  plan.md:2: \u2713 claim with no [@key] or notes/verify.md pointer"])
+
+    def test_claim_pointer_default_message_unchanged(self):
+        self.project({"plan.md": "Bare \u2713 claim\nOk \u2713 see verification.md\n", "verification.md": "x\n"},
+                     {"docs": ["plan.md", "verification.md"], "verified_claim_docs": ["plan.md"]})
+        code, out = self.go()
+        self.assertEqual(self.fails(out), ["FAIL  plan.md:1: \u2713 claim with no [@key] or verification.md pointer"])
+
+    def test_unknown_option_exits_2(self):
+        self.project({})
+        code, out = self.go("--rooot", "x")
+        self.assertEqual(code, 2)
+        self.assertTrue(out[0].startswith("FAIL  bad command line: unrecognized arguments: --rooot x"), out)
+        self.assertEqual(out[-1], "RESULT: FAIL")
+
+    def test_escaped_braces_are_balanced(self):
+        self.project({"e.bib": "@article{e, title={Set \\{x and 50\\% more}}\n"}, {"bibs": ["refs.bib", "e.bib"]})
+        code, out = self.go()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out[0], "bib entries: 4 (refs.bib, e.bib)")
+
+    def test_unread_bib_entry_is_warn(self):
+        self.project({"u.bib": "@article{ok, title={A}}\n@article{\n  late,\n  title={B}\n}\n@article{nokey title={C}}\n"},
+                     {"bibs": ["refs.bib", "u.bib"]})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertEqual(out[0], "bib entries: 5 (refs.bib, u.bib)")  # a key on the next line is read
+        self.assertIn("WARN  u.bib: 1 entry start(s) not read (expected '@type{key,')", out)
+
+    def test_missing_results_and_sources_are_warn(self):
+        self.project({"notes/method.md": "x\n"},
+                     {"results": "results.md", "sources": {"method": ["notes/method.md"], "data": ["data/"]}})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertEqual([l for l in out if l.startswith("WARN")],
+                         ["WARN  results: results.md not found", "WARN  sources.data: data/ not found"])
+
+    def test_empty_results_and_sources_add_nothing(self):
+        self.project({}, {"results": "", "sources": {"method": [], "data": [], "code": []}})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertFalse([l for l in out if l.startswith("WARN")])
+
+    def test_bad_sources_type_is_clean_fail(self):
+        for cfg in ({"sources": ["a"]}, {"sources": {"method": "a.md"}}, {"results": ["r.md"]}):
+            self.project({}, cfg)
+            code, out = self.go()
+            self.assertEqual(code, 1, cfg)
+            self.assertEqual(out[-1], "RESULT: FAIL")
+
+    def test_json_output(self):
+        self.project({"main.tex": "\\cite{a} \\cite{zzz}\n"}, {"tex": ["main.tex"]})
+        code, out, err = run(NEW, "--root", str(self.tmp), "--json")
+        self.assertEqual(code, 1)
+        data = json.loads(out.decode("utf-8"))
+        self.assertEqual(data["result"], "FAIL")
+        self.assertEqual(data["fails"], ["main.tex:1: unknown key \\cite{zzz}"])
+        self.assertEqual(data["no_location"], ["main.tex:1: a"])
+        self.assertEqual(data["uncited"], ["b", "c"])
+        self.assertEqual((data["bib_entries"], data["tex_files"]), (3, ["main.tex"]))
+
+    def test_json_output_on_early_error(self):
+        code, out, err = run(NEW, "--root", str(self.tmp), "--json")
+        self.assertEqual(code, 1)
+        data = json.loads(out.decode("utf-8"))
+        self.assertEqual(data["result"], "FAIL")
+        self.assertEqual(len(data["fails"]), 1)
 
 
 if __name__ == "__main__":
