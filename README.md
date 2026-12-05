@@ -80,7 +80,7 @@ Project settings live in `research.config.json`:
 | `paper.anonymous` | `true` writes the paper for double-blind review |
 | `zotero.collection`, `zotero.collection_key`, `zotero.pdf_folder` | Where this project's items and PDFs live |
 
-Without `tex`, the checker behaves exactly as in v0.1.0.
+Without `tex` (and without `strict`), the checker prints the same output as v0.1.0, except for the bug fixes: indented bib entries are now read, and a bad config or a trailing `--root` gives a clean FAIL instead of a traceback.
 
 ## Writing a paper
 

@@ -3,9 +3,9 @@ name: figure
 description: Make one figure from the outline's plotting plan as code in the repo plus rendered output, then check it against the data.
 argument-hint: "[figure_id, e.g. fig_accuracy]"
 disable-model-invocation: true
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(python figures/*), Bash(pdflatex *), Bash(dot *), Bash(git diff *)
+allowed-tools: Read, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(python figures/*), Bash(dot *), Bash(git diff *)
 ---
-<!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/outline_agent.py methods/agents/plotting_agent.py. -->
+<!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/outline_agent.py, methods/agents/plotting_agent.py. -->
 
 # Make a figure
 
@@ -20,10 +20,10 @@ Build the figure named in `$ARGUMENTS`. Follow the `research-rules` skill and `$
 
 ## 2. Write the code
 
-Save the code in the repo, so the figure can be rebuilt.
+Save the code in the repo, so the figure can be rebuilt. Before writing `figures/<figure_id>.*`, if the file exists, ask before overwriting it.
 
 - **Plot**: `figures/<figure_id>.py`. It reads `data_source`, writes `figures/<figure_id>.pdf` and `figures/<figure_id>.png`. Use the plan's aspect ratio for the figure size. Use a colour-blind-safe palette, and fonts that stay readable at column width.
-- **Diagram**: `figures/<figure_id>.tex` (TikZ, standalone class), compiled with `pdflatex` if it exists, or `figures/<figure_id>.dot` rendered with `dot` if installed. If neither tool exists, save the source and tell the user what to install.
+- **Diagram**: `figures/<figure_id>.tex` (TikZ, standalone class), compiled with `pdflatex -interaction=nonstopmode -output-directory figures figures/<figure_id>.tex` if pdflatex exists, so the output lands in `figures/` (never use `-shell-escape`), or `figures/<figure_id>.dot` rendered with `dot` if installed. If neither tool exists, save the source and tell the user what to install.
 - Label axes with names and units from the data. Add a legend when there is more than one series.
 - Put no caption text inside the image.
 

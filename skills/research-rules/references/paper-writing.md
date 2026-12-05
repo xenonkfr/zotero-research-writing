@@ -2,7 +2,7 @@
 
 # Paper-writing rules
 
-These rules apply to every writing skill: `/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise` and `/format-check`. They add to the research rules in `SKILL.md`. Read `research.config.json` first: it names the `tex` files, the `results` file and the `paper` settings used below.
+These rules apply to every writing skill: `/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise` and `/format-check`. `/mock-review` only reads and reports: the "Targeted edits" and "Finish" sections apply to the editing skills (`/outline`, `/draft-section`, `/figure`, `/revise`, `/format-check`). `/mock-review` may run the checker and report its output, but it changes nothing. They add to the research rules in `SKILL.md`. Read `research.config.json` first: it names the `tex` files, the `results` file and the `paper` settings used below.
 
 Several rules are adapted from PaperOrchestra (Apache-2.0, Google Research). Where this plugin differs from it, the text says so.
 
@@ -28,7 +28,7 @@ This is this plugin's own policy. PaperOrchestra has a similar rule in its liter
 
 State limitations plainly, in a Limitations paragraph or section. Do not hide them and do not soften them.
 
-We do not adopt PaperOrchestra's instruction "Never explicitly state a limitation", the last line of the important notes in its content refinement prompt. A paper that hides its limits is harder to trust and harder to review.
+We do not adopt PaperOrchestra's instruction "Never explicitly state a limitation", which ends the "Responsiveness" bullet of the important notes in `methods/prompts/content_refinement_agent.py`. A paper that hides its limits is harder to trust and harder to review.
 
 ## Reviewer requests
 
@@ -67,4 +67,4 @@ The `paper.anonymous` setting decides how the front matter and the text are writ
 
 ## Finish
 
-End every writing skill by running `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"`. Report the result. Fix every FAIL line, or tell the user why it stays.
+End every writing skill by running `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"`. Report the result. Fix every FAIL line, or tell the user why it stays. `TODO cite` markers FAIL on purpose and stay until the paper is added with `/add-papers`.

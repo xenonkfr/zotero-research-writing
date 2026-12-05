@@ -6,7 +6,7 @@ argument-hint: "[project title] [--paper] [adopt]"
 
 # Set up a research project
 
-Set up the current directory as a source-verified research project titled `$ARGUMENTS` (ask for a title if empty).
+Set up the current directory as a source-verified research project titled `$ARGUMENTS` (strip the `--paper` and `adopt` flags from `$ARGUMENTS` before using it as the title; ask for a title if nothing is left).
 
 ## Modes
 
@@ -62,9 +62,9 @@ Use it when the directory already has `.tex` or `.bib` files, or the user says "
 
 1. **Find the main tex.** The `.tex` files that contain `\documentclass` are the main files. Add every file they pull in with `\input` or `\include`, following the chain. Paths are relative to the project root. Skip build folders and templates the project does not use.
 2. **Find the bibs.** Read `\bibliography{...}` and `\addbibresource{...}` in the main files (a name without `.bib` gets the extension). If there are none, use every `.bib` file in the directory.
-3. **Write `research.config.json`** from the template (title: `$ARGUMENTS`, else the folder name; collection: the answer to question 1, else the same title), with `bibs` and `tex` set to what you found, and `docs` set to `["plan.md", "verification.md"]`. Keep `verified_claim_docs` at its template value. If `research.config.json` already exists, do not edit it. Show the user what it should contain.
+3. **Write `research.config.json`** from the template (title: `$ARGUMENTS` with the `--paper` and `adopt` flags stripped, else the folder name; collection: the answer to question 1, else the same title), with `bibs` and `tex` set to what you found, and `docs` set to `["plan.md", "verification.md"]`. Keep `verified_claim_docs` at its template value. If `research.config.json` already exists, do not edit it. Show the user what it should contain.
 4. **Create only what is missing:** `plan.md`, `verification.md`, `decisions.md` from the templates, and `bib/bib_verification_log.md` if no log exists. Create `checks/` with a `.gitkeep` if it is missing.
 5. **Never overwrite or modify an existing file.** This includes the tex files, the bib files, `.gitignore` and `CLAUDE.md`. Skip the `CLAUDE.md` append in step 2 above.
 6. **Report ignored bibs.** For each bib file, and for `bib/bib_verification_log.md`, run `git check-ignore -v <path>`. Exit code 0 plus a printed line means the path is ignored: report that rule and its file, and do not change it. Exit code 1 means it is not ignored. Check each path on its own: the log can be ignored when the bib is not. Explain that when the bib files are ignored, the checker's source of truth is not versioned, so a clone or a CI run cannot check the citations. If the directory is not a git repository, say that the check was skipped.
-7. **Zotero.** Do step 3 below as usual.
-8. **Report coverage.** Run the checker at the end (step 4 below). In an adopted repo the INFO backlog (citations without a location) is expected. It is not a failure. Report the counts. Do not add locations unless the user asks.
+7. **Zotero.** Do step 3 above as usual.
+8. **Report coverage.** Run the checker at the end (step 4 above). In an adopted repo the INFO backlog (citations without a location) is expected. It is not a failure. Report the counts. Do not add locations unless the user asks.

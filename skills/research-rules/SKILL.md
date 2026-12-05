@@ -1,6 +1,6 @@
 ---
 name: research-rules
-description: This skill should be used whenever work touches a source-verified research project: a directory with research.config.json, plan.md, verification.md, bib/ or LaTeX paper files (main.tex, \cite keys, .bib). It also applies when the user asks to "cite a paper", "verify a claim", "fact-check the plan", "add a source", "update the bibliography", or works with Zotero items, BibTeX keys or [@key, location] citations. It sets the citation format, the legend symbols, how sources must be opened and logged, and the Zotero rules (metadata only, linked PDFs, never uploaded).
+description: This skill should be used whenever work touches a source-verified research project: a directory with research.config.json, plan.md, verification.md, bib/ or LaTeX paper files (main.tex, \cite keys, .bib). It also applies when the user asks to "cite a paper", "verify a claim", "fact-check the plan", "add a source", "check a reference", "update the bibliography", or works with Zotero items, BibTeX keys or [@key, location] citations. It sets the citation format, the legend symbols, how sources must be opened and logged, and the Zotero rules (metadata only, linked PDFs, never uploaded).
 ---
 
 # Research rules

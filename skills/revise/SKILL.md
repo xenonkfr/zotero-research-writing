@@ -20,7 +20,7 @@ Follow the `research-rules` skill and `${CLAUDE_PLUGIN_ROOT}/skills/research-rul
 3. The rubric file and `paper-writing.md`.
 4. Every file in `tex`, the files in `bibs`, and the `results` file.
 5. `worklog.md` and `decisions.md`, if they exist.
-6. Run `git status --short`. If a tex file already has uncommitted changes, tell the user that a revert in step 5 would drop those too, and ask them to commit or stash first.
+6. Run `git status --short`. If any file this run may change (the tex files, `decisions.md`, `worklog.md`) has uncommitted changes, stop and ask the user to commit or stash first. Continue only when they are clean, or when the user explicitly says to go on.
 
 ## 2. Plan before editing
 
@@ -55,9 +55,11 @@ Append one dated section to `worklog.md` at the project root, in the structure f
 
 ## 5. Show the diff
 
-Run `git diff --stat` and `git diff`. Summarize the change in a few lines. Then ask the user to accept it or revert it.
+Run `git diff --stat`, `git diff` and `git status --short`. The status output shows new untracked files (for example a new `worklog.md`), which `git diff` does not show. Summarize the change in a few lines. Then ask the user to accept it or revert it.
 
-Revert only if the user says so. Then run `git restore <files>` on the files this run changed, and no others. Do not use `git checkout .` or `git reset --hard`.
+Revert only if the user says so. Then run `git restore <files>` on the tracked files this run changed, and no others. This is safe because they were clean at the start. Delete files this run created only on the user's explicit revert. Do not use `git checkout .` or `git reset --hard`.
+
+If the user chose to go on with uncommitted changes in step 1, do not use `git restore`. Undo this run's hunks with Edit instead.
 
 ## 6. Check citations
 
@@ -67,7 +69,7 @@ Run from the project root:
 python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"
 ```
 
-Report the result. Fix any FAIL that your edits caused.
+Report the result. Fix any FAIL your edits caused, except `TODO cite` markers, which FAIL on purpose. List those and point the user to `/add-papers`.
 
 ## 7. Report and stop
 

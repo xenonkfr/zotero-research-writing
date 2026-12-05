@@ -36,7 +36,7 @@ The rules that matter most here:
 
 1. Use Edit for every change, inside this section only. Keep text already written unless the user asks to change it. Never rewrite the whole file.
 2. Write plain academic prose. Describe the method as the plan and sources support it. Use math only where the plan supplies it.
-3. Cite with `\cite{key}` for keys in the bib files. Put the location comment `% [@key, loc]` on the same line as the `\cite` or on a comment line directly above it, where loc is the section, table or page you read. For several keys in one `\cite`, list each: `% [@a, Sec. 2; @b, Table 1]`. If you could not open the source, leave the location out; the checker then lists the cite in its backlog.
+3. Cite with `\cite{key}` for keys in the bib files. Put the location comment `% [@key, loc]` on the same line as the `\cite` or on a comment line directly above it, where loc is the section, table or page you read. For several keys in one `\cite`, list each: `% [@a, Sec. 2; @b, Table 1]`. If you cannot open the source, do not cite it. Write `% TODO cite: Author (Exact Title)` instead, or ask the user.
 4. For a work that is not in the bib, write `% TODO cite: Author (Exact Title)`. Do not write a `\cite` for it.
 5. Results numbers: use only values in the results file, copied exactly. If `results` is empty or the file is missing, write no numbers. Write `% TODO results: <what is needed>`.
 6. If `paper.anonymous` is true, write no author names, affiliations, repository links or acknowledgments, and cite your own work in the third person.
