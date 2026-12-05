@@ -1,11 +1,21 @@
 {
   "title": "<PROJECT_TITLE>",
+  "plan": "plan.md",
   "docs": ["plan.md", "verification.md"],
   "bibs": ["bib/references_papers.bib", "bib/references_web.bib"],
+  "tex": [],
+  "results": "",
+  "strict": false,
   "verified_claim_docs": ["plan.md"],
   "claim_line_exempt_prefixes": ["**Legend", "**How this", "| Item"],
   "non_citation_urls": [],
   "venues": [],
+  "paper": {
+    "venue": "",
+    "page_limit": 0,
+    "cutoff_date": "",
+    "anonymous": false
+  },
   "zotero": {
     "collection": "<COLLECTION>",
     "collection_key": "",
