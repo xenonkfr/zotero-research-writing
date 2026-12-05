@@ -13,8 +13,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.9", "3.13"]
+        include:
+          # Newest Python on the current runner images.
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }
+          # Oldest supported Python. Ubuntu 26.04 images no longer offer 3.9,
+          # so the Linux job is pinned to 24.04.
+          - { os: ubuntu-24.04, python: "3.9" }
+          - { os: windows-latest, python: "3.9" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
