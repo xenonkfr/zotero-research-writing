@@ -46,7 +46,7 @@ The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review
    - `zotero_api_key`: create one at zotero.org/settings/keys with library read/write access. It is marked sensitive, so it goes to the OS credential store, not to a file.
    - `zotero_library_id`: the numeric "userID for use in API calls" on the same page.
 
-   To change them later: `claude plugin configure zotero-research`.
+   To change them later: `/plugin configure zotero-research@zotero-research-writing-marketplace`.
 6. If you already have a user-level `zotero` MCP server in `~/.claude.json`, remove it (`claude mcp remove zotero -s user`) so that only one server runs.
 7. **For paper writing (optional).** A TeX distribution with `latexmk` or `pdflatex` (e.g. MiKTeX or TeX Live), for `/format-check` and TikZ figures. Python with `matplotlib`, for `/figure` plots. Graphviz `dot` is also optional.
 

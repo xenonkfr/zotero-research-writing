@@ -4,7 +4,18 @@ description: Make one figure from the outline's plotting plan as code in the rep
 argument-hint: "[figure_id, e.g. fig_accuracy]"
 disable-model-invocation: true
 license: Apache-2.0
-allowed-tools: Read, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(python figures/*), Bash(dot *), Bash(git diff *)
+allowed-tools:
+  - Read
+  - Edit
+  - Grep
+  - Glob
+  - 'Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - Bash(python figures/*)
+  - PowerShell(python figures/*)
+  - Bash(dot *)
+  - Bash(git diff *)
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/outline_agent.py, methods/agents/plotting_agent.py. -->
 

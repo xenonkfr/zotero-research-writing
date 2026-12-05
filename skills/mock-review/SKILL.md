@@ -64,7 +64,16 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/save_review.py" <<'EOF'
 EOF
 ````
 
-Use `python3` if `python` is not found. The script creates `reviews/YYYY-MM-DD.md`. If that file exists it uses `-2`, `-3`, and so on. It never overwrites a file. It prints the path it wrote.
+Use `python3` if `python` is not found. In PowerShell there is no heredoc, so pipe a here-string instead, and set the pipe encoding first so non-ASCII characters survive:
+
+````
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+@'
+...review markdown...
+'@ | python "${CLAUDE_PLUGIN_ROOT}/scripts/save_review.py"
+````
+
+The script creates `reviews/YYYY-MM-DD.md`. If that file exists it uses `-2`, `-3`, and so on. It never overwrites a file. It prints the path it wrote.
 
 If the Bash call is denied, print the whole review in your reply and tell the user to save it as `reviews/YYYY-MM-DD.md`.
 

@@ -1,8 +1,14 @@
 ---
 name: check-citations
-description: This skill should be used when the user asks to "check citations", "run the citation check", "validate the bib", "is the plan citation-clean", "check the \cite keys in the paper", runs /check-citations, or before any commit that changes plan, verification, bib or configured .tex files in a project with research.config.json. It runs the plugin's citation checker on the Markdown docs and the LaTeX paper, and fixes what it reports.
+description: 'Runs the plugin''s citation checker on the Markdown docs and the LaTeX paper, and fixes what it reports. Use when the user asks to "check citations", "run the citation check", "validate the bib", "is the plan citation-clean", "check the \cite keys in the paper", runs /check-citations, or before any commit that changes plan, verification, bib or configured .tex files in a project with research.config.json.'
 argument-hint: "[--fix]"
-allowed-tools: Bash(python *check_citations.py*), Bash(python3 *check_citations.py*), Read, Edit, Grep
+allowed-tools:
+  - Read
+  - Edit
+  - Grep
+  - 'Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
 ---
 
 # Check citations

@@ -4,7 +4,16 @@ description: Write or extend one section of the paper's LaTeX from the outline, 
 argument-hint: "[section name, e.g. Related Work]"
 disable-model-invocation: true
 license: Apache-2.0
-allowed-tools: Read, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(git diff *), Bash(git status *)
+allowed-tools:
+  - Read
+  - Edit
+  - Grep
+  - Glob
+  - 'Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - Bash(git diff *)
+  - Bash(git status *)
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/section_writing_agent.py. -->
 
@@ -28,6 +37,8 @@ The rules that matter most here:
 5. List the bib keys and the files in `figures/`.
 
 ## 2. Gather sources
+
+Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`.
 
 1. For each point in the outline entry, find its source in the Zotero collection first (`zotero_search_items`, `zotero_get_item_fulltext`, `zotero_read_pdf_pages`). Fetch from the web only if it is not there.
 2. Open each source and read the part you cite before you cite it. A title or abstract from memory is not enough.

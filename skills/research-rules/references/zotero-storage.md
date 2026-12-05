@@ -1,5 +1,7 @@
 # Zotero storage rules
 
+Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`.
+
 ## Setup this assumes
 
 - Zotero desktop is running (the MCP server reads through it at `localhost:23119`) and the web API key is set in the plugin's options (used for writes).

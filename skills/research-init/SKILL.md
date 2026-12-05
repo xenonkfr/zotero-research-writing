@@ -1,6 +1,6 @@
 ---
 name: research-init
-description: This skill should be used when the user asks to "set up a research project", "start a new research project", "initialize the research workflow", "use the Zotero workflow in this repo", or runs /research-init. It creates research.config.json, the plan, decisions, verification and bib files, and the Zotero collection, without overwriting anything that exists. In a directory that already has .tex or .bib files it adopts them instead.
+description: Sets up a source-verified research project. Creates research.config.json, the plan, decisions, verification and bib files, and the Zotero collection, without overwriting anything that exists. In a directory that already has .tex or .bib files it adopts them instead. Use when the user asks to "set up a research project", "start a new research project", "initialize the research workflow", "use the Zotero workflow in this repo", or runs /research-init.
 argument-hint: "[project title] [--paper] [adopt]"
 ---
 
@@ -38,10 +38,12 @@ bib/references_papers.bib  bib/references_web.bib  bib/bib_verification_log.md
 
 ## 3. Zotero
 
+Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`.
+
 - Look up the collection: `zotero_search_collections` with the name.
 - If it is missing, create it with `zotero_create_collection` (this is a write; say so before calling it).
 - Put the collection key into `research.config.json` (`zotero.collection_key`).
-- If the Zotero tools are not available, tell the user to open Zotero desktop and to check the plugin options with `claude plugin configure zotero-research`, then continue with the files.
+- If the Zotero tools are not available, tell the user to open Zotero desktop and to check the plugin options with `/plugin configure zotero-research@zotero-research-writing-marketplace`, then continue with the files.
 
 ## 4. Verify and report
 

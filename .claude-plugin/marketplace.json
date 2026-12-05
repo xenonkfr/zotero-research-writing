@@ -2,13 +2,15 @@
   "name": "zotero-research-writing-marketplace",
   "description": "Marketplace for the zotero-research plugin with the paper-writing workflow",
   "owner": {
-    "name": "xenonkfr"
+    "name": "xenonkfr",
+    "url": "https://github.com/xenonkfr"
   },
   "plugins": [
     {
       "name": "zotero-research",
-      "description": "Source-verified research workflow on top of Zotero: research gaps, paper intake, LaTeX paper writing, citation checks.",
-      "source": "./"
+      "source": "./",
+      "category": "research",
+      "tags": ["zotero", "research", "citations", "bibtex", "latex", "paper-writing"]
     }
   ]
 }

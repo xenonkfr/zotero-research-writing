@@ -1,6 +1,6 @@
 ---
 name: research-rules
-description: This skill should be used whenever work touches a source-verified research project: a directory with research.config.json, plan.md, verification.md, bib/ or LaTeX paper files (main.tex, \cite keys, .bib). It also applies when the user asks to "cite a paper", "verify a claim", "fact-check the plan", "add a source", "check a reference", "update the bibliography", or works with Zotero items, BibTeX keys or [@key, location] citations. It sets the citation format, the legend symbols, how sources must be opened and logged, and the Zotero rules (metadata only, linked PDFs, never uploaded).
+description: 'Rules for source-verified research projects. Sets the [@key, location] citation format, the legend symbols, how sources must be opened and logged, and the Zotero rules (metadata only, linked PDFs, never uploaded). Use whenever work touches a directory with research.config.json, plan.md, verification.md, bib/ or LaTeX paper files (main.tex, \cite keys, .bib), or when the user asks to "cite a paper", "verify a claim", "fact-check the plan", "add a source", "check a reference" or "update the bibliography", or works with Zotero items or BibTeX keys.'
 ---
 
 # Research rules
@@ -41,7 +41,7 @@ Read `research.config.json` at the project root first. It names the files, the Z
 
 ## Zotero
 
-The library is reached through the plugin's Zotero MCP server: reads go through Zotero desktop, writes through the web API. Full rules and the reasons for them: `references/zotero-storage.md`. In short:
+The library is reached through the plugin's Zotero MCP server: reads go through Zotero desktop, writes through the web API. Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`. Full rules and the reasons for them: `references/zotero-storage.md`. In short:
 
 - **Read local first.** Before fetching a source from the web, look for it in the configured collection (`zotero_semantic_search`, `zotero_search_items`) and read the linked PDF (`zotero_get_item_fulltext`, `zotero_read_pdf_pages`, or the file in `zotero.pdf_folder`).
 - **Add metadata only.** Always pass `attach_mode="none"`, and `if_exists="file"` so nothing is duplicated. Prefer `zotero_add_by_doi`, then `zotero_add_by_url` (arXiv). Avoid `zotero_add_by_bibtex`: it has pulled open-access PDFs even with `attach_mode="none"`.

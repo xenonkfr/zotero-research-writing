@@ -1,12 +1,14 @@
 ---
 name: add-papers
-description: This skill should be used when the user asks to "add these papers", "add to Zotero", "save this paper", "add to the bib", "import references", "find papers on X and store them", or runs /add-papers. It fetches real metadata, writes BibTeX entries and log rows, and files each work in the project's Zotero collection as metadata only, with no PDF upload.
+description: Adds papers to the project's BibTeX files and Zotero collection from fetched metadata. Writes the bib entry and a log row, and files each work in Zotero as metadata only, with no PDF upload. Use when the user asks to "add these papers", "add to Zotero", "save this paper", "add to the bib", "import references", "find papers on X and store them", or runs /add-papers.
 argument-hint: <arXiv ids, DOIs, URLs, a checks/ file, or a search query>
 ---
 
 # Add papers to the bib and Zotero
 
-Add the works in `$ARGUMENTS` to this project. Follow the `research-rules` skill, especially `references/bib-metadata.md` and `references/zotero-storage.md` in it.
+Add the works in `$ARGUMENTS` to this project. Follow the `research-rules` skill, especially `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/bib-metadata.md` and `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/zotero-storage.md`. Read both first.
+
+Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`.
 
 ## 1. Resolve the list
 
@@ -25,7 +27,7 @@ Read `research.config.json` for the bib files, the Zotero collection and the PDF
 5. **Zotero.** Add the item to the configured collection, metadata only:
    - DOI: `zotero_add_by_doi(doi, collections=[<collection>], attach_mode="none", if_exists="file")`
    - arXiv: `zotero_add_by_url(url="https://arxiv.org/abs/<id>", ..., attach_mode="none", if_exists="file")`
-   - Web source: add with `zotero_add_by_url`, make the dated snapshot, and link it, as in `references/web-snapshots.md` of the `research-rules` skill.
+   - Web source: add with `zotero_add_by_url`, make the dated snapshot, and link it, as in `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/web-snapshots.md`.
    If the configured collection does not exist yet, ask before creating it.
 
 Never upload a PDF. Never use `zotero_add_by_bibtex`; it has attached PDFs despite `attach_mode="none"`.

@@ -1,7 +1,8 @@
 ---
 name: ingest-check
-description: This skill should be used when the user asks to "ingest a check", "bring this check into the plan", "apply the gap check", "process this research check", or runs /ingest-check with a checks/ file. It files the check, adds its new works to the bib and Zotero, records a dated verification section, applies the plan edits the user picks with a decisions.md row, runs the citation checker, and makes one commit.
+description: Brings one checks/ file into the project. Files the check, adds its new works to the bib and Zotero, records a dated verification section, applies the plan edits the user picks with a decisions.md row, runs the citation checker, and makes one commit.
 argument-hint: <path to the check .md file>
+disable-model-invocation: true
 ---
 
 # Ingest a research check

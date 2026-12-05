@@ -5,6 +5,14 @@
 
 Shared by `/mock-review` and `/revise`. The rubric is adapted from the autorater in Google's PaperOrchestra, which in turn adapts the role descriptions of the AgentReview project (both Apache-2.0; see `NOTICE` at the plugin root). The worklog structure is adapted from PaperOrchestra's content refinement agent.
 
+## Contents
+
+- Reviewer stance
+- Review file format
+- Overall score anchors (1 to 10)
+- Optional decision line
+- Worklog format
+
 ## Reviewer stance
 
 Act as a knowledgeable, responsible and benign reviewer. Know the field. Read the whole paper. Check each claim against the results file. Give detailed, constructive feedback that helps the authors, and be critical of real technical flaws. Be specific to this paper. Skip generic comments.

@@ -1,6 +1,6 @@
 ---
 name: find-gap
-description: This skill should be used when the user asks to "find a research gap", "check prior work", "is this novel", "has anyone done X", "run a gap check", "search related work", "check novelty claims", or runs /find-gap. It searches the project's Zotero collection first, then the literature, and writes one dated check file to checks/ with a verdict per claim. It never edits the plan, the bib files or Zotero.
+description: Runs a research-gap and prior-work check. Searches the project's Zotero collection first, then the literature, and writes one dated check file to checks/ with a verdict per claim. It never edits the plan, the bib files or Zotero. Use when the user asks to "find a research gap", "check prior work", "is this novel", "has anyone done X", "run a gap check", "search related work", "check novelty claims", or runs /find-gap.
 argument-hint: <topic, or path to a file holding the claims>
 ---
 
@@ -18,7 +18,7 @@ Write a gap check for `$ARGUMENTS`. Follow the `research-rules` skill throughout
 
 ## 2. Search the Zotero library first
 
-The user's library is the cheapest and most trusted source.
+The user's library is the cheapest and most trusted source. Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`.
 
 - Check `zotero_get_search_database_status`. If semantic search is installed, run `zotero_semantic_search` with 3–6 phrasings per claim (run `zotero_update_search_database` first if the database is empty or stale). If it is not installed, use `zotero_search_items` with keyword phrasings instead and record that in Limits.
 - If the Zotero tools fail to connect, ask the user to open Zotero desktop; do not skip the library search silently.
@@ -42,7 +42,7 @@ To stay inside the context budget on large searches, delegate batches of queries
 
 ## 4. Write the check file
 
-File: `checks/<today YYYY-MM-DD>-<topic-slug>.md`. Never overwrite an existing file. Use the structure in `references/check-template.md`:
+File: `checks/<today YYYY-MM-DD>-<topic-slug>.md`. Never overwrite an existing file. Use the structure in `${CLAUDE_SKILL_DIR}/references/check-template.md`:
 
 1. Verdict per claim: open / partly covered / covered, with a one-line reason.
 2. New works: work with link, what it does, difference from the project, location.

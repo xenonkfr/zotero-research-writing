@@ -3,8 +3,11 @@
   "version": "0.2.0",
   "description": "Source-verified research and paper writing on top of Zotero: find research gaps, add papers to Zotero and BibTeX from fetched metadata, ingest checks into a plan, draft and revise LaTeX papers, and enforce [@key, location] citations in Markdown and .tex with a checker.",
   "author": {
-    "name": "xenonkfr"
+    "name": "xenonkfr",
+    "url": "https://github.com/xenonkfr"
   },
+  "homepage": "https://github.com/xenonkfr/zotero-research-writing",
+  "repository": "https://github.com/xenonkfr/zotero-research-writing",
   "license": "MIT AND Apache-2.0",
   "keywords": [
     "zotero",
@@ -16,6 +19,17 @@
     "latex",
     "paper-writing"
   ],
+  "network": {
+    "hosts": [
+      "api.zotero.org",
+      "localhost:23119",
+      "export.arxiv.org",
+      "arxiv.org",
+      "api.crossref.org",
+      "doi.org",
+      "api.semanticscholar.org"
+    ]
+  },
   "userConfig": {
     "zotero_api_key": {
       "type": "string",

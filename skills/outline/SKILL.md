@@ -4,7 +4,15 @@ description: Write or update the "Paper outline" section of the plan doc, with a
 argument-hint: "[focus, e.g. a section or a figure]"
 disable-model-invocation: true
 license: Apache-2.0
-allowed-tools: Read, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(git diff *)
+allowed-tools:
+  - Read
+  - Edit
+  - Grep
+  - Glob
+  - 'Bash(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - 'PowerShell(python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" *)'
+  - Bash(git diff *)
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/outline_agent.py. -->
 
@@ -36,6 +44,8 @@ Do not write LaTeX. Do not edit any plan section except `## Paper outline`.
 2. Give each figure a stable `figure_id`. Keep existing ids unchanged.
 
 ## 4. List the citation needs
+
+Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`.
 
 1. List every dataset, baseline, metric, method and foundational model the paper will name, as `Author (Exact Title)`.
 2. Check each against the bib keys. Mark matches `in bib: <key>`.

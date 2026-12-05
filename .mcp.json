@@ -1,10 +1,12 @@
 {
-  "zotero": {
-    "command": "zotero-mcp",
-    "env": {
-      "ZOTERO_LOCAL": "true",
-      "ZOTERO_API_KEY": "${user_config.zotero_api_key}",
-      "ZOTERO_LIBRARY_ID": "${user_config.zotero_library_id}"
+  "mcpServers": {
+    "zotero": {
+      "command": "zotero-mcp",
+      "env": {
+        "ZOTERO_LOCAL": "true",
+        "ZOTERO_API_KEY": "${user_config.zotero_api_key}",
+        "ZOTERO_LIBRARY_ID": "${user_config.zotero_library_id}"
+      }
     }
   }
 }
