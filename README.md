@@ -38,10 +38,10 @@ The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review
 3. **Python 3** on PATH, for the citation checker.
 4. **Install the plugin** in Claude Code:
    ```
-   /plugin marketplace add C:/path/to/zotero-research-writing
+   /plugin marketplace add xenonkfr/zotero-research-writing
    /plugin install zotero-research@zotero-research-writing-marketplace
    ```
-   Give the folder where you cloned this repo. If the original `zotero-research` marketplace is also installed, both provide a plugin named `zotero-research`, so enable only one of them at a time.
+   For a local clone, give the folder path instead of `owner/repo`. If the original `zotero-research` marketplace is also installed, both provide a plugin named `zotero-research`, so enable only one of them at a time.
 5. **Plugin options.** On enable, Claude Code asks for:
    - `zotero_api_key`: create one at zotero.org/settings/keys with library read/write access. It is marked sensitive, so it goes to the OS credential store, not to a file.
    - `zotero_library_id`: the numeric "userID for use in API calls" on the same page.
