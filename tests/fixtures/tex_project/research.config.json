@@ -1,0 +1,7 @@
+{
+  "docs": [],
+  "bibs": ["references.bib"],
+  "tex": ["main.tex"],
+  "plan": "plan.md",
+  "paper": {"title": "Dummy"}
+}

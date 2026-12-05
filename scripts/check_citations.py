@@ -2,8 +2,11 @@
 
 Usage: python check_citations.py [--root DIR]
 The project root is the nearest directory (from --root or cwd, walking up)
-that holds research.config.json. Exit code 1 if any FAIL. Stdlib only.
-Files in the exempt directories (default checks/) are never read.
+that holds research.config.json. Exit code 1 if any FAIL (2 for a bad
+command line). Stdlib only.
+The checker reads only the files listed in the config (docs, bibs, tex) and
+the files those tex files \\input or \\include; checks/ is never read unless
+someone lists it.
 
 Citation format:  [Name](url) [@key, location]
 
@@ -13,8 +16,25 @@ research.config.json keys used here:
   verified_claim_docs   docs where a line with ✓ must carry a [@key] (default: first doc)
   claim_line_exempt_prefixes  lines starting with these define symbols, not claims
   non_citation_urls     links that are not citations (venue / CFP pages)
+  tex                   (opt-in) .tex files to check, relative to the root, e.g. ["main.tex"]
+  strict                (opt-in) true: a citation with no location is a FAIL, not backlog
+Other keys (plan, results, paper, ...) are ignored.
+
+Tex rules (only when "tex" is non-empty):
+  - \\input{x} / \\include{x} are followed (".tex" added; tried from the root, then
+    from the including file's directory); each file is scanned once. A missing
+    target is a WARN (it may be generated); a missing configured file is a FAIL.
+  - A "%" starts a comment unless escaped (odd number of backslashes before it).
+    Commented-out cites are ignored; "% TODO cite ..." comments are a FAIL.
+  - Cites: \\cite \\citep \\citet \\citeauthor \\nocite (optional *, up to two [..]
+    args, {k1, k2}); they may wrap across lines. \\nocite{*} marks every key used.
+    Unknown keys are a FAIL.
+  - A cite has a location when it has one key and a non-empty [loc] (the second
+    [..] if there are two), or when a comment holds [@key, loc] for the key, on a
+    line the cite spans or in the comment block directly above it.
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -28,6 +48,16 @@ CITE = re.compile(r"\[@([^\]]+)\]")
 ARXIV = re.compile(r"arxiv\.org/abs/(\d{4}\.\d{4,5})")
 URL_FIELD = re.compile(r"(?:url|howpublished)\s*=\s*\{(?:\\url\{)?([^}]+)\}", re.I)
 EPRINT_FIELD = re.compile(r"eprint\s*=\s*\{([^}]+)\}", re.I)
+BIB_ENTRY = re.compile(r"^[ \t]*@(\w+)\s*\{\s*([^,\s]+)\s*,", re.M)
+BIB_SKIP = {"string", "preamble", "comment"}
+TEX_CITE = re.compile(r"\\(cite|citep|citet|citeauthor|nocite)\*?\s*((?:\[[^\]]*\]\s*){0,2})\{([^}]*)\}")
+TEX_OPT = re.compile(r"\[([^\]]*)\]")
+TEX_INPUT = re.compile(r"\\(?:input|include)\s*\{([^}]*)\}")
+TODO_CITE = re.compile(r"%\s*TODO\s+cite", re.I)
+
+
+class ConfigError(Exception):
+    pass
 
 
 def find_root(start):
@@ -38,14 +68,24 @@ def find_root(start):
 
 
 def load_config(root):
-    cfg = json.loads((root / CONFIG_NAME).read_text(encoding="utf-8"))
+    try:
+        cfg = json.loads((root / CONFIG_NAME).read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{CONFIG_NAME} is not valid JSON: {e.msg} (line {e.lineno}, column {e.colno})")
+    except UnicodeDecodeError as e:
+        raise ConfigError(f"{CONFIG_NAME} is not valid UTF-8: {e.reason}")
+    if not isinstance(cfg, dict):
+        raise ConfigError(f"{CONFIG_NAME} must be a JSON object, not {type(cfg).__name__}")
     docs = cfg.get("docs", ["plan.md", "verification.md"])
+    tex = cfg.get("tex") or []
     return {
         "docs": docs,
         "bibs": cfg.get("bibs", ["bib/references_papers.bib", "bib/references_web.bib"]),
         "verified_claim_docs": cfg.get("verified_claim_docs", docs[:1]),
         "exempt_prefixes": tuple(cfg.get("claim_line_exempt_prefixes", ["**Legend", "**How this", "| Item"])),
         "non_citation_urls": set(cfg.get("non_citation_urls", [])),
+        "tex": [tex] if isinstance(tex, str) else list(tex),
+        "strict": cfg.get("strict") is True,
     }
 
 
@@ -63,7 +103,7 @@ def parse_bibs(root, bibs):
         text = path.read_text(encoding="utf-8")
         if text.count("{") != text.count("}"):
             fails.append(f"{rel}: unbalanced braces")
-        starts = [m for m in re.finditer(r"^@(\w+)\{([^,\s]+),", text, re.M)]
+        starts = [m for m in BIB_ENTRY.finditer(text) if m.group(1).lower() not in BIB_SKIP]
         for i, m in enumerate(starts):
             body = text[m.end(): starts[i + 1].start() if i + 1 < len(starts) else len(text)]
             key = m.group(2)
@@ -88,14 +128,114 @@ def cite_keys(cite_body):
     return out
 
 
+def split_comment(line):
+    """(text before the first unescaped %, comment text after it or None)"""
+    for i, ch in enumerate(line):
+        if ch == "%":
+            j = i
+            while j and line[j - 1] == "\\":
+                j -= 1
+            if (i - j) % 2 == 0:
+                return line[:i], line[i + 1:]
+    return line, None
+
+
+def comment_locs(texts):
+    """Keys with a non-empty location in the [@key, loc] citations of some comment texts."""
+    return {k for t in texts for c in CITE.finditer(t) for k, loc in cite_keys(c.group(1)) if loc}
+
+
+def scan_tex(root, path, entries, state):
+    """Scan one tex file (and what it \\inputs); results go into state."""
+    real = path.resolve()
+    if real in state["seen"]:
+        return
+    state["seen"].add(real)
+    try:
+        rel = path.relative_to(root).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    state["files"].append(rel)
+    raw = real.read_text(encoding="utf-8", errors="replace").split("\n")
+    code, comments = [], {}
+    for n, line in enumerate(raw, 1):
+        c, com = split_comment(line)
+        code.append(c)
+        if com is not None:
+            comments[n] = com
+            m = TODO_CITE.search("%" + com)
+            if m:
+                rest = ("%" + com)[m.end():].strip().lstrip(":").strip()
+                state["fails"].append(f"{rel}:{n}: TODO cite marker: {rest}")
+    text = "\n".join(code)
+
+    def line_of(off):
+        return text.count("\n", 0, off) + 1
+
+    def escaped(off):
+        k = off
+        while k and text[k - 1] == "\\":
+            k -= 1
+        return (off - k) % 2 == 1
+
+    for m in TEX_INPUT.finditer(text):
+        if escaped(m.start()):
+            continue
+        name = m.group(1).strip()
+        name = name if os.path.splitext(name)[1] else name + ".tex"
+        target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
+        if target:
+            scan_tex(root, target, entries, state)
+        else:
+            state["warns"].append(f"{rel}:{line_of(m.start())}: \\input target not found: {m.group(1).strip()}")
+
+    for m in TEX_CITE.finditer(text):
+        if escaped(m.start()):
+            continue
+        cmd = m.group(1)
+        start, end = line_of(m.start()), line_of(m.end() - 1)
+        keys = [k.strip() for k in m.group(3).split(",") if k.strip()]
+        opts = [o.strip() for o in TEX_OPT.findall(m.group(2))]
+        if cmd == "nocite" and "*" in keys:
+            state["used"].update(entries)
+        if cmd == "nocite":
+            located = None  # \nocite prints nothing, so it needs no location
+        elif len(keys) == 1 and opts and opts[-1]:
+            located = set(keys)
+        else:
+            above, n = [], start - 1
+            while n >= 1 and raw[n - 1].lstrip().startswith("%"):
+                above.append(comments[n])
+                n -= 1
+            located = comment_locs(above + [comments[k] for k in range(start, end + 1) if k in comments])
+        for key in keys:
+            if key == "*" and cmd == "nocite":
+                continue
+            if key not in entries:
+                state["fails"].append(f"{rel}:{start}: unknown key \\{cmd}{{{key}}}")
+                continue
+            state["used"].add(key)
+            if located is not None and key not in located:
+                state["no_loc"].append(f"{rel}:{start}: {key}")
+
+
 def main(argv):
+    if "--root" in argv and argv.index("--root") + 1 >= len(argv):
+        print("FAIL  --root needs a directory")
+        print("RESULT: FAIL")
+        return 2
     start = Path(argv[argv.index("--root") + 1]) if "--root" in argv else Path.cwd()
     root = find_root(start.resolve())
     if root is None:
         print(f"FAIL  no {CONFIG_NAME} found in {start} or its parents (run /research-init)")
         print("RESULT: FAIL")
         return 1
-    cfg = load_config(root)
+    try:
+        cfg = load_config(root)
+    except ConfigError as e:
+        print(f"FAIL  {e}")
+        print("RESULT: FAIL")
+        return 1
     non_cite = {norm(u) for u in cfg["non_citation_urls"]}
 
     entries, fails = parse_bibs(root, cfg["bibs"])
@@ -142,8 +282,21 @@ def main(argv):
                 if not ok and not line.startswith(cfg["exempt_prefixes"]):
                     fails.append(f"{where}: ✓ claim with no [@key] or verification.md pointer")
 
+    tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc}
+    for rel in cfg["tex"]:
+        path = root / rel
+        if path.is_file():
+            scan_tex(root, path, entries, tex)
+        else:
+            fails.append(f"{rel}: tex missing")
+
+    if cfg["strict"]:
+        fails.extend(f"{x}: citation has no location (strict)" for x in no_loc)
+
     unused = sorted(set(entries) - used)
     print(f"bib entries: {len(entries)} ({', '.join(cfg['bibs'])})")
+    if cfg["tex"]:
+        print(f"tex files: {', '.join(tex['files']) or '-'}")
     for w in warns:
         print("WARN ", w)
     print(f"INFO  {len(no_loc)} citations have no location yet (backlog):")

@@ -1,0 +1,17 @@
+\documentclass{IEEEtran}
+\begin{document}
+% Sources for each claim: see the comment beside or above each cite
+\section{Introduction}
+% [@smith2020graphs, Sec. 2; @lee2019agents, Sec. 3]
+Prior work~\cite{smith2020graphs,lee2019agents} studies graphs.
+A single located \citep[p.~3]{park2018book} cite.
+A wrapped cite \cite{smith2020graphs,
+  lee2019agents} % [@smith2020graphs, Sec. 4; @lee2019agents, Sec. 5]
+Same line \citet{lee2019agents} % [@lee2019agents, Table 1]
+% \cite{ghost}
+Costs fell 50\% overall, see~\cite{park2018book} % [@park2018book, Fig. 2]
+Not cites: \citeyear{nokey} and \citealp{nokey}.
+\input{sections/related}
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}

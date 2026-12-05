@@ -1,0 +1,334 @@
+"""Tests for scripts/check_citations.py. Run from the repo root: python -m unittest"""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NEW = HERE.parent / "scripts" / "check_citations.py"
+OLD = HERE / "fixtures" / "check_citations_v010.py"
+FIX = HERE / "fixtures"
+
+BIB = "@article{a, title={A}}\n@article{b, title={B}}\n@article{c, title={C}}\n"
+
+
+def run(script, *args, cwd=None):
+    p = subprocess.run([sys.executable, str(script), *args], capture_output=True, cwd=cwd)
+    return p.returncode, p.stdout, p.stderr
+
+
+def lines(out):
+    return out.decode("utf-8").replace("\r\n", "\n").splitlines()
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def project(self, files, cfg=None):
+        """Temp project with bib/refs.bib (keys a, b, c), the given files and a config."""
+        cfg = {"docs": [], "bibs": ["refs.bib"], **(cfg or {})}
+        (self.tmp / "refs.bib").write_text(BIB, encoding="utf-8")
+        (self.tmp / "research.config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        for rel, text in files.items():
+            p = self.tmp / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+        return self.tmp
+
+    def tex(self, text, **cfg):
+        self.project({"main.tex": text}, {"tex": ["main.tex"], **cfg})
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        self.assertNotIn(b"Traceback", err)
+        return code, lines(out)
+
+
+class ByteIdentity(Tmp):
+    def same(self, root):
+        old, new = run(OLD, "--root", str(root)), run(NEW, "--root", str(root))
+        self.assertEqual(old[0], new[0])
+        self.assertEqual(old[1], new[1])
+        return new
+
+    def test_scaffold_identical_and_expected(self):
+        _, out, _ = self.same(FIX / "v010_scaffold")
+        exp = (FIX / "v010_scaffold.expected").read_bytes()
+        self.assertEqual(out.replace(b"\r\n", b"\n"), exp.replace(b"\r\n", b"\n"))
+
+    def test_md_project_identical(self):
+        code, out, _ = self.same(FIX / "md_project")
+        text = out.decode("utf-8")
+        self.assertEqual(code, 1)
+        for s in ["unknown key [@ghost2000]", "link without [@key]", "does not match eprint of park2018arxiv",
+                  "differs from the URL in lee2019agents", "✓ claim with no [@key]", "never cited: nguyen2021unused",
+                  "plan.md:6: lee2019agents"]:
+            self.assertIn(s, text)
+
+    def test_extra_keys_ignored(self):
+        root = self.tmp / "md"
+        shutil.copytree(FIX / "md_project", root)
+        cfgp = root / "research.config.json"
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        cfg.update({"plan": "plan.md", "results": "results/", "paper": {"title": "x"}, "tex": []})
+        cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+        old = run(OLD, "--root", str(FIX / "md_project"))
+        new = run(NEW, "--root", str(root))
+        self.assertEqual((old[0], old[1]), (new[0], new[1]))
+
+    def test_strict_false_identical(self):
+        root = self.tmp / "md"
+        shutil.copytree(FIX / "md_project", root)
+        cfgp = root / "research.config.json"
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        cfg["strict"] = False
+        cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+        old = run(OLD, "--root", str(FIX / "md_project"))
+        new = run(NEW, "--root", str(root))
+        self.assertEqual((old[0], old[1]), (new[0], new[1]))
+
+
+class TexFixture(unittest.TestCase):
+    def test_pass(self):
+        code, out, err = run(NEW, "--root", str(FIX / "tex_project"))
+        self.assertEqual(code, 0)
+        self.assertEqual(lines(out), [
+            "bib entries: 4 (references.bib)",
+            "tex files: main.tex, sections/related.tex",
+            "INFO  0 citations have no location yet (backlog):",
+            "INFO  0 bib entries never cited: -",
+            "RESULT: PASS"])
+        self.assertEqual(err, b"")
+
+
+class TexRules(Tmp):
+    def test_unknown_key(self):
+        code, out = self.tex("\\citep{zzz}\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  main.tex:1: unknown key \\citep{zzz}", out)
+        self.assertEqual(out[-1], "RESULT: FAIL")
+        self.assertNotIn("      main.tex:1: zzz", out)  # unknown keys are not backlog
+
+    def test_todo_cite(self):
+        code, out = self.tex("Text. % TODO cite: Smith (Exact Title)\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  main.tex:1: TODO cite marker: Smith (Exact Title)", out)
+        # case-insensitive, and not triggered by text that is not a comment
+        code, out = self.tex("100\\% todo cite later\n")
+        self.assertNotIn("FAIL", " ".join(out))
+
+    def test_unlocated_backlog_exit_0(self):
+        code, out = self.tex("See \\cite{a}.\n")
+        self.assertEqual(code, 0)
+        self.assertIn("INFO  1 citations have no location yet (backlog):", out)
+        self.assertIn("       main.tex:1: a", out)
+        self.assertEqual(out[-1], "RESULT: PASS")
+
+    def test_strict(self):
+        code, out = self.tex("See \\cite{a}.\n", strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("       main.tex:1: a", out)
+        self.assertIn("FAIL  main.tex:1: a: citation has no location (strict)", out)
+
+    def test_strict_markdown_too(self):
+        self.project({"plan.md": "Claim [@a]\n"}, {"docs": ["plan.md"], "strict": True})
+        code, out, _ = run(NEW, "--root", str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  plan.md:1: a: citation has no location (strict)", lines(out))
+
+    def test_nocite_star_marks_all_used(self):
+        code, out = self.tex("\\nocite{*}\n")
+        self.assertEqual(code, 0)
+        self.assertIn("INFO  0 bib entries never cited: -", out)
+        self.assertIn("INFO  0 citations have no location yet (backlog):", out)
+
+    def test_nocite_unknown_key(self):
+        code, out = self.tex("\\nocite{a, zzz}\n")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  main.tex:1: unknown key \\nocite{zzz}", out)
+        self.assertIn("INFO  2 bib entries never cited: b, c", out)
+
+    def test_multi_key_one_located(self):
+        code, out = self.tex("\\cite{a,b} % [@a, Sec. 1]\n")
+        self.assertEqual(code, 0)
+        self.assertIn("INFO  1 citations have no location yet (backlog):", out)
+        self.assertIn("       main.tex:1: b", out)
+        self.assertNotIn("       main.tex:1: a", out)
+
+    def test_multi_key_with_optional_arg_not_located(self):
+        code, out = self.tex("\\cite[p. 3]{a,b}\n")
+        self.assertIn("INFO  2 citations have no location yet (backlog):", out)
+        self.assertIn("       main.tex:1: a", out)
+        self.assertIn("       main.tex:1: b", out)
+
+    def test_single_key_optional_arg(self):
+        code, out = self.tex("\\cite[p. 3]{a} \\cite[]{b}\n")
+        self.assertIn("INFO  1 citations have no location yet (backlog):", out)
+        self.assertIn("       main.tex:1: b", out)
+
+    def test_natbib_pre_post(self):
+        code, out = self.tex("\\citep[see][p. 3]{a}\n\\citep[see][]{b}\n\\citep[see]{c}\n")
+        # a single [..] is the location, so line 3 counts as located
+        self.assertIn("INFO  1 citations have no location yet (backlog):", out)
+        self.assertIn("       main.tex:2: b", out)
+        self.assertNotIn("       main.tex:1: a", out)
+
+    def test_comment_block_above(self):
+        code, out = self.tex("% [@a, Sec. 1]\n\\cite{a}\n")
+        self.assertIn("INFO  0 citations have no location yet (backlog):", out)
+        code, out = self.tex("% unrelated note\n% [@a, Sec. 1]\n\\cite{a}\n")
+        self.assertIn("INFO  0 citations have no location yet (backlog):", out)
+
+    def test_comment_block_above_separated_by_blank_line(self):
+        code, out = self.tex("% [@a, Sec. 1]\n\n\\cite{a}\n")
+        self.assertIn("INFO  1 citations have no location yet (backlog):", out)
+        self.assertIn("       main.tex:3: a", out)
+        # a code line between also breaks the block
+        code, out = self.tex("% [@a, Sec. 1]\ntext\n\\cite{a}\n")
+        self.assertIn("       main.tex:3: a", out)
+
+    def test_comment_with_empty_location_not_located(self):
+        code, out = self.tex("\\cite{a} % [@a]\n")
+        self.assertIn("       main.tex:1: a", out)
+
+    def test_wrapped_cite_line_is_start_line(self):
+        code, out = self.tex("x\n\\cite{a,\n  zzz}\n")
+        self.assertIn("FAIL  main.tex:2: unknown key \\cite{zzz}", out)
+        self.assertIn("       main.tex:2: a", out)
+
+    def test_wrapped_cite_comment_on_spanned_line(self):
+        code, out = self.tex("\\cite{a,\n b} % [@a, 1; @b, 2]\n")
+        self.assertIn("INFO  0 citations have no location yet (backlog):", out)
+
+    def test_commented_cite_ignored(self):
+        code, out = self.tex("% \\cite{ghost}\nText %\\cite{ghost2}\n")
+        self.assertEqual(code, 0)
+        self.assertNotIn("ghost", " ".join(out))
+
+    def test_escaped_percent(self):
+        code, out = self.tex("50\\% of cases \\cite{zzz}\n")
+        self.assertIn("FAIL  main.tex:1: unknown key \\cite{zzz}", out)
+        # \\% is a linebreak followed by a comment
+        code, out = self.tex("x \\\\% \\cite{zzz}\n")
+        self.assertEqual(code, 0)
+        self.assertNotIn("zzz", " ".join(out))
+
+    def test_citeyear_and_citealp_not_cites(self):
+        code, out = self.tex("\\citeyear{zzz} \\citealp{zzz} \\citenum{zzz} \\citetext{zzz}\n")
+        self.assertEqual(code, 0)
+        self.assertNotIn("FAIL", " ".join(out))
+
+    def test_cite_family(self):
+        code, out = self.tex("\\cite*{x1} \\citep{x2} \\citet{x3} \\citeauthor{x4} \\nocite{x5}\n")
+        for k, c in zip("12345", ["cite", "citep", "citet", "citeauthor", "nocite"]):
+            self.assertIn(f"FAIL  main.tex:1: unknown key \\{c}{{x{k}}}", out)
+
+    def test_empty_keys_ignored(self):
+        code, out = self.tex("\\cite{ a , ,b } % [@a, 1; @b, 2]\n")
+        self.assertEqual(code, 0)
+
+    def test_tex_files_line(self):
+        code, out = self.tex("\\input{sec/one}\n")
+        self.assertEqual(out[0].split(" ")[0], "bib")
+        self.assertEqual(out[1], "tex files: main.tex")  # target missing, so only main.tex
+        self.project({"main.tex": "\\input{sec/one}\n", "sec/one.tex": "x\n"}, {"tex": ["main.tex"]})
+        _, o, _ = run(NEW, "--root", str(self.tmp))
+        self.assertEqual(lines(o)[1], "tex files: main.tex, sec/one.tex")
+
+    def test_missing_tex_file(self):
+        self.project({}, {"tex": ["nope.tex"]})
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        out = lines(out)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  nope.tex: tex missing", out)
+        self.assertIn("tex files: -", out)
+
+    def test_missing_input_is_warn(self):
+        code, out = self.tex("a\n\\input{gen/table} % \\input{commented}\n\\include{other.tex}\n")
+        self.assertEqual(code, 0)
+        self.assertIn("WARN  main.tex:2: \\input target not found: gen/table", out)
+        self.assertIn("WARN  main.tex:3: \\input target not found: other.tex", out)
+        self.assertNotIn("commented", " ".join(out))
+
+    def test_input_resolution_root_then_including_dir(self):
+        self.project({
+            "main.tex": "\\input{sec/one}\n\\input{shared}\n",
+            "sec/one.tex": "\\input{two}\n\\cite{zzz}\n",   # sec/two.tex: relative to the including file
+            "sec/two.tex": "\\cite{yyy}\n",
+            "shared.tex": "\\cite{xxx}\n",
+        }, {"tex": ["main.tex"]})
+        code, out, _ = run(NEW, "--root", str(self.tmp))
+        out = lines(out)
+        self.assertEqual(code, 1)
+        self.assertEqual(out[1], "tex files: main.tex, sec/one.tex, sec/two.tex, shared.tex")
+        self.assertIn("FAIL  sec/one.tex:2: unknown key \\cite{zzz}", out)
+        self.assertIn("FAIL  sec/two.tex:1: unknown key \\cite{yyy}", out)
+        self.assertIn("FAIL  shared.tex:1: unknown key \\cite{xxx}", out)
+
+    def test_input_cycle(self):
+        self.project({"main.tex": "\\input{x}\n\\cite{zzz}\n", "x.tex": "\\input{main}\n\\include{x}\n"},
+                     {"tex": ["main.tex", "x.tex"]})
+        p = subprocess.run([sys.executable, str(NEW), "--root", str(self.tmp)], capture_output=True, timeout=30)
+        out = lines(p.stdout)
+        self.assertEqual(out[1], "tex files: main.tex, x.tex")
+        self.assertEqual(sum(1 for l in out if "unknown key" in l), 1)  # scanned once
+
+    def test_indented_bib_entries(self):
+        self.project({"main.tex": "\\cite{ind1}\n"}, {"tex": ["main.tex"], "bibs": ["i.bib"]})
+        (self.tmp / "i.bib").write_text(
+            "  @Article {ind1 ,\n title={x}\n}\n\t@misc{ind2,\n title={y}}\n@STRING{s = \"v\"}\n"
+            "@Comment{foo,}\n@preamble{\"p\"}\n", encoding="utf-8")
+        code, out, _ = run(NEW, "--root", str(self.tmp))
+        out = lines(out)
+        self.assertEqual(out[0], "bib entries: 2 (i.bib)")
+        self.assertIn("INFO  1 bib entries never cited: ind2", out)
+        self.assertNotIn("FAIL", " ".join(out))
+
+
+class CommandLineAndConfig(Tmp):
+    def test_root_last_argument(self):
+        code, out, err = run(NEW, "--root", cwd=str(self.tmp))
+        self.assertEqual(code, 2)
+        self.assertEqual(lines(out), ["FAIL  --root needs a directory", "RESULT: FAIL"])
+        self.assertNotIn(b"Traceback", err)
+
+    def test_invalid_json(self):
+        (self.tmp / "research.config.json").write_text('{\n  "docs": [,\n}', encoding="utf-8")
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        out = lines(out)
+        self.assertEqual(code, 1)
+        self.assertNotIn(b"Traceback", err)
+        self.assertEqual(err, b"")
+        self.assertTrue(out[0].startswith("FAIL  research.config.json is not valid JSON: "), out)
+        self.assertRegex(out[0], r"\(line 2, column \d+\)$")
+        self.assertEqual(out[1], "RESULT: FAIL")
+        self.assertEqual(len(out), 2)
+
+    def test_config_not_an_object(self):
+        (self.tmp / "research.config.json").write_text('["plan.md"]', encoding="utf-8")
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertNotIn(b"Traceback", err)
+        self.assertEqual(lines(out), ["FAIL  research.config.json must be a JSON object, not list", "RESULT: FAIL"])
+
+    def test_no_config_found(self):
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        out = lines(out)
+        self.assertEqual(code, 1)
+        self.assertTrue(out[0].startswith("FAIL  no research.config.json found in "))
+        self.assertEqual(out[1], "RESULT: FAIL")
+        self.assertEqual(run(OLD, "--root", str(self.tmp))[:2], (code, "\n".join(out).encode() and run(OLD, "--root", str(self.tmp))[1]))
+
+    def test_empty_tex_list_no_tex_line(self):
+        self.project({}, {"tex": []})
+        code, out, _ = run(NEW, "--root", str(self.tmp))
+        self.assertEqual(code, 0)
+        self.assertEqual(lines(out)[0], "bib entries: 3 (refs.bib)")
+        self.assertNotIn("tex files", out.decode())
+
+
+if __name__ == "__main__":
+    unittest.main()
