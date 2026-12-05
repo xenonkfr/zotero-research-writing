@@ -1,12 +1,21 @@
 {
   "name": "zotero-research",
-  "version": "0.1.0",
-  "description": "Source-verified research workflow on top of Zotero: find research gaps from your library and the literature, add papers to Zotero and BibTeX from fetched metadata, ingest checks into a plan, and enforce [@key, location] citations with a checker.",
+  "version": "0.2.0",
+  "description": "Source-verified research and paper writing on top of Zotero: find research gaps, add papers to Zotero and BibTeX from fetched metadata, ingest checks into a plan, draft and revise LaTeX papers, and enforce [@key, location] citations in Markdown and .tex with a checker.",
   "author": {
     "name": "xenonkfr"
   },
-  "license": "MIT",
-  "keywords": ["zotero", "research", "literature-review", "research-gap", "bibtex", "citations"],
+  "license": "MIT AND Apache-2.0",
+  "keywords": [
+    "zotero",
+    "research",
+    "literature-review",
+    "research-gap",
+    "bibtex",
+    "citations",
+    "latex",
+    "paper-writing"
+  ],
   "userConfig": {
     "zotero_api_key": {
       "type": "string",
