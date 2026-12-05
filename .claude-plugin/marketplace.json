@@ -1,0 +1,15 @@
+{
+  "name": "zotero-research-marketplace",
+  "description": "Marketplace for the zotero-research plugin",
+  "owner": {
+    "name": "xenonkfr"
+  },
+  "plugins": [
+    {
+      "name": "zotero-research",
+      "description": "Source-verified research workflow on top of Zotero: research gaps, paper intake, citation checks.",
+      "version": "0.1.0",
+      "source": "./"
+    }
+  ]
+}

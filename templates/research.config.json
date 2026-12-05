@@ -1,0 +1,14 @@
+{
+  "title": "<PROJECT_TITLE>",
+  "docs": ["plan.md", "verification.md"],
+  "bibs": ["bib/references_papers.bib", "bib/references_web.bib"],
+  "verified_claim_docs": ["plan.md"],
+  "claim_line_exempt_prefixes": ["**Legend", "**How this", "| Item"],
+  "non_citation_urls": [],
+  "venues": [],
+  "zotero": {
+    "collection": "<COLLECTION>",
+    "collection_key": "",
+    "pdf_folder": "<PDF_FOLDER>"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "zotero-research",
+  "version": "0.1.0",
+  "description": "Source-verified research workflow on top of Zotero: find research gaps from your library and the literature, add papers to Zotero and BibTeX from fetched metadata, ingest checks into a plan, and enforce [@key, location] citations with a checker.",
+  "author": {
+    "name": "xenonkfr"
+  },
+  "license": "MIT",
+  "keywords": ["zotero", "research", "literature-review", "research-gap", "bibtex", "citations"],
+  "userConfig": {
+    "zotero_api_key": {
+      "type": "string",
+      "title": "Zotero API key",
+      "description": "Key from zotero.org/settings/keys with library read/write access. Used for writes; reads go through Zotero desktop.",
+      "sensitive": true,
+      "required": true
+    },
+    "zotero_library_id": {
+      "type": "string",
+      "title": "Zotero library ID",
+      "description": "Numeric user ID shown on zotero.org/settings/keys (\"Your userID for use in API calls\").",
+      "required": true
+    }
+  }
+}
