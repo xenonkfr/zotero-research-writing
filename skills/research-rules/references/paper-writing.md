@@ -1,0 +1,70 @@
+<!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/content_refinement_agent.py, methods/prompts/literature_review_agent.py, methods/prompts/section_writing_agent.py. -->
+
+# Paper-writing rules
+
+These rules apply to every writing skill: `/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise` and `/format-check`. They add to the research rules in `SKILL.md`. Read `research.config.json` first: it names the `tex` files, the `results` file and the `paper` settings used below.
+
+Several rules are adapted from PaperOrchestra (Apache-2.0, Google Research). Where this plugin differs from it, the text says so.
+
+## Numbers
+
+- Every number in the paper comes from the `results` file. Use the exact values in it. Do not round, estimate or recall a number.
+- If `results` is empty, or the file does not exist, write no number at all. Leave a comment `% TODO results: <what is needed>` where the number belongs, and tell the user. This is not a citation problem: never use the `TODO cite` marker for it.
+- Plotted values must also match the `results` file. Check them before saving a figure.
+
+## No over-claiming
+
+- Claim only what the results show.
+- Do not say the method beats, or reaches state of the art over, a cited method unless the `results` file evaluates against that method. Adapted from PaperOrchestra's literature review prompt: "Do not claim our method beats or achieves State-of-the-Art over a specific cited paper UNLESS that paper is explicitly evaluated against".
+- If a method was not evaluated, describe it and say how it differs. Do not rank it.
+
+## Concurrent work
+
+Papers published after `paper.cutoff_date` are concurrent work. Do not treat them as baselines to beat. Describe them as concurrent work, or leave them out. If `cutoff_date` is empty, no paper is treated this way.
+
+This is this plugin's own policy. PaperOrchestra has a similar rule in its literature review prompt ("Do not treat any papers published after {cutoff_date} as prior baselines to beat"), and this one follows the same idea.
+
+## Limitations
+
+State limitations plainly, in a Limitations paragraph or section. Do not hide them and do not soften them.
+
+We do not adopt PaperOrchestra's instruction "Never explicitly state a limitation", the last line of the important notes in its content refinement prompt. A paper that hides its limits is harder to trust and harder to review.
+
+## Reviewer requests
+
+When a review asks for an experiment that was not run, do not run it in the text and do not promise it. Do not ignore it either. Log it in `decisions.md` (and in `worklog.md`) with the reason it was not done, for example "no data" or "out of scope". The reply to the reviewer can then say so.
+
+This differs from PaperOrchestra's content refinement prompt, which says to "simply ignore those specific requests". The no-fabrication part of its rule stays: do not add, or promise to add, experiments that the results file does not hold.
+
+## Anonymity
+
+The `paper.anonymous` setting decides how the front matter and the text are written.
+
+- `true`: author block "Anonymous Author(s)". No affiliations, emails, acknowledgments or funding statements. No repository URLs that identify the authors. Cite the authors' own earlier work in the third person ("Smith et al. show", not "we showed").
+- `false`: keep the author block exactly as the user wrote it. Never invent author names, affiliations or emails.
+
+## Figures and tables
+
+- Use a figure faithfully. Describe only what it shows, using the data from its `data_source`. Do not read in a meaning the picture does not support.
+- Refer to every figure in the text. Place each figure before the Conclusion (an Appendix is the exception).
+- Do not repeat "Figure x" inside a caption.
+- Tables use `booktabs` (`\toprule`, `\midrule`, `\bottomrule`), and also sit before the Conclusion.
+- Draw diagrams with TikZ, matplotlib or Graphviz. Do not use image-generation models.
+
+## Citations
+
+- Cite only keys that already exist in the configured bib files. Never invent a key.
+- Open the source in this session before citing it (research rule 3). Then write the `% [@key, location]` comment next to the `\cite`.
+- If the source is not in the bib, write `% TODO cite: Author (Exact Title)`. Do not guess authors or titles. Add the paper later with `/add-papers`.
+- Format details: `citation-format.md`.
+
+## Targeted edits
+
+- Change specific passages with the Edit tool. Never rewrite a whole file.
+- Keep the user's wording where it is not wrong.
+- After the edits, show the user the diff with `git diff`.
+- Do not commit unless the user asks.
+
+## Finish
+
+End every writing skill by running `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"`. Report the result. Fix every FAIL line, or tell the user why it stays.

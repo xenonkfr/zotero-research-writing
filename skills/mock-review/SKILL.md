@@ -1,0 +1,79 @@
+---
+name: mock-review
+description: Write a critical mock peer review of the paper in this project and save it to reviews/. Read-only.
+argument-hint: "[focus, e.g. 'methods' or 'claims vs results']"
+disable-model-invocation: true
+disallowed-tools: Edit, Write, NotebookEdit
+---
+<!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). -->
+<!-- Modified 2026 from paper-orchestra autoraters/agent_review.py. -->
+
+# Mock review
+
+**This skill must not modify any file.** The only file it creates is one new review file, and it does that through the save script in step 5. Never use Bash to write or change any other file: no redirects, no `sed -i`, no `git` commands that change files.
+
+Edit and Write are disallowed on purpose. A review that cannot write to the paper cannot change the paper.
+
+Follow the `research-rules` skill and `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/paper-writing.md`.
+
+## 1. Read the project
+
+Read `research.config.json`. Then read:
+
+1. every file in `tex`, and every file they `\input` or `\include`
+2. every file in `bibs`
+3. the `results` file, if set
+4. the outline in the `plan` doc, if there is one
+5. the compiled PDF, if it exists. Look next to the main tex file (the first in `tex`), for example `main.pdf`. Read it with the Read tool and its `pages` parameter, at most 20 pages per call. If there is no PDF, say so in the review header.
+
+If `tex` is empty, stop and tell the user to run `/research-init` or set `tex`.
+
+## 2. Review as a fresh, critical reviewer
+
+Follow `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/review-rubric.md`. Do not rely on any earlier draft, plan or revision you may remember from this session. Judge the paper as written.
+
+If `$ARGUMENTS` names a focus, spend extra effort there, but still cover every section of the rubric.
+
+Check at least these:
+
+1. Each number in the text against the results file. Quote any mismatch.
+2. Claims stronger than the evidence.
+3. Missing or thin limitations.
+4. Claims with no `\cite`, and cites whose `% [@key, loc]` comment does not fit the claim.
+5. Post-cutoff papers (after `paper.cutoff_date`) used as baselines.
+6. Figures and tables: faithful to the results, placed before the Conclusion.
+7. If `paper.anonymous` is true: author names, affiliations, emails, acknowledgments, funding, identifying URLs, first-person self-citations.
+8. If `paper.page_limit` is set: whether the paper fits.
+
+## 3. Write the review
+
+Use the file format in the rubric: header, Summary, Strengths, Weaknesses (W1, W2, ...), Questions (Q1, Q2, ...), Limitations, Ethical concerns, then the scores. Be specific. Point to sections and lines. Score with the anchors in the rubric.
+
+## 4. Do not fix anything
+
+If you see an easy fix, write it as a weakness. Do not apply it. `/revise` applies fixes, one review at a time.
+
+## 5. Save the review
+
+Run this from the project root, with the full review text in the heredoc:
+
+````
+python "${CLAUDE_PLUGIN_ROOT}/scripts/save_review.py" <<'EOF'
+...review markdown...
+EOF
+````
+
+Use `python3` if `python` is not found. The script creates `reviews/YYYY-MM-DD.md`. If that file exists it uses `-2`, `-3`, and so on. It never overwrites a file. It prints the path it wrote.
+
+If the Bash call is denied, print the whole review in your reply and tell the user to save it as `reviews/YYYY-MM-DD.md`.
+
+## 6. Report
+
+Tell the user:
+
+1. the path of the new review file
+2. the scores, and the top three weaknesses in one line each
+3. that the file can be deleted if they do not want it
+4. that `/revise reviews/<file>` is the next step if they want the paper changed
+
+Do not run `/revise` yourself. Do not commit.

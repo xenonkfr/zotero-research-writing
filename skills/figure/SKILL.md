@@ -1,0 +1,55 @@
+---
+name: figure
+description: Make one figure from the outline's plotting plan as code in the repo plus rendered output, then check it against the data.
+argument-hint: "[figure_id, e.g. fig_accuracy]"
+disable-model-invocation: true
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(python figures/*), Bash(pdflatex *), Bash(dot *), Bash(git diff *)
+---
+<!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/outline_agent.py methods/agents/plotting_agent.py. -->
+
+# Make a figure
+
+Build the figure named in `$ARGUMENTS`. Follow the `research-rules` skill and `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/paper-writing.md`. Never use image-generation models. Never invent, round off or smooth data.
+
+## 1. Read the plan
+
+1. Read `research.config.json` and the `### Plotting plan` table under `## Paper outline` in the plan doc. Find the row for the figure_id. If there is none, tell the user to add it with `/outline` and stop.
+2. For a `plot`, check that `data_source` exists. If not, stop and tell the user. Do not make up values.
+3. For a plot, check matplotlib: `python -c "import matplotlib"`. If it fails, tell the user to run `pip install matplotlib` and stop. Check `pandas` only if the script needs it.
+4. Read the data. Note the columns, units and row count.
+
+## 2. Write the code
+
+Save the code in the repo, so the figure can be rebuilt.
+
+- **Plot**: `figures/<figure_id>.py`. It reads `data_source`, writes `figures/<figure_id>.pdf` and `figures/<figure_id>.png`. Use the plan's aspect ratio for the figure size. Use a colour-blind-safe palette, and fonts that stay readable at column width.
+- **Diagram**: `figures/<figure_id>.tex` (TikZ, standalone class), compiled with `pdflatex` if it exists, or `figures/<figure_id>.dot` rendered with `dot` if installed. If neither tool exists, save the source and tell the user what to install.
+- Label axes with names and units from the data. Add a legend when there is more than one series.
+- Put no caption text inside the image.
+
+Run the script from the project root. Convert the PDF to a PNG preview if the tool did not write one.
+
+## 3. Check the figure (up to 3 rounds)
+
+1. Open the PNG with the Read tool.
+2. Check it against the data and the plan row:
+   - Every plotted value matches `data_source`. Spot-check by printing the values the script plotted.
+   - Axis labels, units and legend are right and nothing overlaps.
+   - The aspect ratio matches the plan.
+   - It is readable at column width and the colours are distinguishable.
+   - For a diagram, every box and arrow matches the plan's objective.
+3. If anything fails, fix the code, re-render and check again. Stop after 3 rounds. If problems remain, list them for the user.
+4. Record the result in a comment at the top of the code file: date, rounds used, open problems.
+
+## 4. Insert it
+
+1. Offer to insert a figure environment before the Conclusion in the tex file, with `\label{fig:<figure_id>}` and a caption that describes only what the figure shows. Use `figure*` only with a matching `\end{figure*}`.
+2. If the user agrees, use Edit for that insert only, and add a sentence that refers to `Fig.~\ref{fig:<figure_id>}` in the text, near its first use.
+3. Show `git diff`.
+
+## 5. Report
+
+1. Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"` from the project root and report any FAIL.
+2. List the files created, the rounds used and any open problem.
+
+Do not commit unless the user asks.
