@@ -29,7 +29,7 @@ A Claude Code plugin for source-verified research on top of Zotero:
 3. **Python 3** on PATH, for the citation checker.
 4. **Install the plugin** in Claude Code:
    ```
-   /plugin marketplace add <github-owner>/zotero-research-plugin
+   /plugin marketplace add xenonkfr/zotero-research-plugin-
    /plugin install zotero-research@zotero-research-marketplace
    ```
    For a local clone, give the folder path instead of `owner/repo`.
