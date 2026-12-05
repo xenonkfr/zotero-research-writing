@@ -329,6 +329,53 @@ class CommandLineAndConfig(Tmp):
         self.assertEqual(lines(out)[0], "bib entries: 3 (refs.bib)")
         self.assertNotIn("tex files", out.decode())
 
+    def test_wrong_value_type_is_clean_fail(self):
+        for cfg in ({"docs": None}, {"tex": 5}, {"bibs": "refs.bib"}):
+            self.project({}, cfg)
+            code, out, err = run(NEW, "--root", str(self.tmp))
+            self.assertEqual(code, 1, cfg)
+            self.assertNotIn(b"Traceback", err)
+            self.assertIn("must be a list of strings", out.decode())
+
+
+class V010FailPaths(Tmp):
+    """FAIL paths that exist since v0.1.0: old and new scripts must agree byte for byte."""
+
+    def check(self, needle):
+        old, new = run(OLD, "--root", str(self.tmp)), run(NEW, "--root", str(self.tmp))
+        self.assertEqual(old[:2], new[:2])
+        self.assertEqual(new[0], 1)
+        self.assertIn(needle, new[1].decode("utf-8"))
+
+    def test_bib_file_missing(self):
+        self.project({}, {"bibs": ["refs.bib", "nope.bib"]})
+        self.check("FAIL  nope.bib: bib file missing")
+
+    def test_unbalanced_braces(self):
+        self.project({"bad.bib": "@article{z, title={Z}\n"}, {"bibs": ["refs.bib", "bad.bib"]})
+        self.check("FAIL  bad.bib: unbalanced braces")
+
+    def test_duplicate_key(self):
+        self.project({"dup.bib": "@article{a, title={A again}}\n"}, {"bibs": ["refs.bib", "dup.bib"]})
+        self.check("FAIL  dup.bib: duplicate key a")
+
+    def test_doc_missing(self):
+        self.project({}, {"docs": ["plan.md"]})
+        self.check("FAIL  plan.md: doc missing")
+
+
+class NewBibAndTexCases(Tmp):
+    def test_duplicate_key_found_via_indented_entry(self):
+        self.project({"dup.bib": "  @article{a, title={A again}}\n"}, {"bibs": ["refs.bib", "dup.bib"]})
+        code, out, _ = run(NEW, "--root", str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  dup.bib: duplicate key a", lines(out))
+
+    def test_macro_parameter_key_skipped(self):
+        code, out = self.tex("\\newcommand{\\mycite}[1]{\\cite{#1}}\n% [@a, Sec. 1]\nText~\\cite{a}.\n")
+        self.assertEqual(code, 0)
+        self.assertFalse([l for l in out if "#1" in l])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,11 @@ Tex rules (only when "tex" is non-empty):
   - A cite has a location when it has one key and a non-empty [loc] (the second
     [..] if there are two), or when a comment holds [@key, loc] for the key, on a
     line the cite spans or in the comment block directly above it.
+  - Keys holding "#" (macro parameters, as in \\newcommand{\\mycite}[1]{\\cite{#1}})
+    are skipped.
+  - Limits: the scan is line-based, so a "%" inside \\url{...} or verbatim starts a
+    comment, and cites inside \\iffalse or comment environments still count. Other
+    commands (\\citealp, \\parencite, \\textcite, ...) are not checked.
 """
 import json
 import os
@@ -76,6 +81,11 @@ def load_config(root):
         raise ConfigError(f"{CONFIG_NAME} is not valid UTF-8: {e.reason}")
     if not isinstance(cfg, dict):
         raise ConfigError(f"{CONFIG_NAME} must be a JSON object, not {type(cfg).__name__}")
+    for k in ("docs", "bibs", "verified_claim_docs", "claim_line_exempt_prefixes", "non_citation_urls", "tex"):
+        v = cfg.get(k)
+        ok = v is None or (isinstance(v, list) and all(isinstance(x, str) for x in v)) or (k == "tex" and isinstance(v, str))
+        if not ok or (k != "tex" and k in cfg and v is None):
+            raise ConfigError(f'{CONFIG_NAME}: "{k}" must be a list of strings')
     docs = cfg.get("docs", ["plan.md", "verification.md"])
     tex = cfg.get("tex") or []
     return {
@@ -209,7 +219,7 @@ def scan_tex(root, path, entries, state):
                 n -= 1
             located = comment_locs(above + [comments[k] for k in range(start, end + 1) if k in comments])
         for key in keys:
-            if key == "*" and cmd == "nocite":
+            if (key == "*" and cmd == "nocite") or "#" in key:
                 continue
             if key not in entries:
                 state["fails"].append(f"{rel}:{start}: unknown key \\{cmd}{{{key}}}")
