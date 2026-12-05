@@ -3,7 +3,7 @@
 
 # Review rubric and worklog format
 
-Shared by `/mock-review` and `/revise`. The rubric is adapted from the autorater in PaperOrchestra (Google Research), which in turn adapts the role descriptions of the AgentReview project. The worklog structure is adapted from PaperOrchestra's content refinement agent.
+Shared by `/mock-review` and `/revise`. The rubric is adapted from the autorater in Google's PaperOrchestra, which in turn adapts the role descriptions of the AgentReview project (both Apache-2.0; see `NOTICE` at the plugin root). The worklog structure is adapted from PaperOrchestra's content refinement agent.
 
 ## Reviewer stance
 

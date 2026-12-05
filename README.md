@@ -5,7 +5,7 @@ A Claude Code plugin for source-verified research on top of Zotero:
 - **Find research gaps.** It searches your Zotero collection first, then arXiv, Crossref, Semantic Scholar and venue pages, and writes a dated check with a verdict per novelty claim.
 - **Find and store papers.** It builds BibTeX entries from fetched metadata (never from memory), logs where each came from, and files each work in Zotero as metadata only. Your PDF manager stores the PDFs as linked files.
 - **Keep claims checkable.** Every claim is written as `[Name](url) [@key, location]`, and a stdlib-only checker gates every commit.
-- **Write LaTeX papers with verified citations.** Outline, draft, figures, mock review, revise and format check, with every `\cite` tied to a bib entry and every number tied to a results file. Adapted from Google Research's PaperOrchestra.
+- **Write LaTeX papers with verified citations.** Outline, draft, figures, mock review, revise and format check, with every `\cite` tied to a bib entry and every number tied to a results file. Adapted from Google's [PaperOrchestra](https://github.com/google-research/paper-orchestra).
 
 ## Components
 
@@ -29,7 +29,7 @@ The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review
 
 ## Setup on each computer
 
-1. **Zotero desktop**, with a linked-file manager such as Attanger or ZotMoov, set to store PDFs as linked files in a synced folder (e.g. `G:\My Drive\Zotero_Library\<collection>`). In Zotero settings → Advanced, enable *Allow other applications on this computer to communicate with Zotero* so the local API is on.
+1. **Zotero desktop**, with a linked-file manager such as Attanger or ZotMoov, set to store PDFs as linked files in a synced folder (e.g. `D:/Zotero_Library/<collection>` on Windows, `~/Zotero_Library/<collection>` on macOS or Linux). In Zotero settings → Advanced, enable *Allow other applications on this computer to communicate with Zotero* so the local API is on.
 2. **Zotero MCP server**, on your PATH as `zotero-mcp`:
    ```
    uv tool install "zotero-mcp-server[semantic]"
@@ -55,7 +55,7 @@ The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review
 ```
 /research-init My Project
 /find-gap "our novelty claims"     # writes checks/<date>-<topic>.md
-/add-papers 2604.21840 10.1145/...  # bib + log + Zotero
+/add-papers <arXiv id> <DOI>       # bib + log + Zotero
 /ingest-check checks/<date>-<topic>.md
 /check-citations
 ```
@@ -117,9 +117,11 @@ Facts come only from sources opened in the session. Bib entries are built from f
 
 ## License
 
-MIT (`LICENSE`), except the files adapted from PaperOrchestra, which are under Apache-2.0 (`LICENSE-APACHE`).
+MIT (`LICENSE`), except the files adapted from PaperOrchestra, which are under Apache-2.0 (`LICENSE-APACHE`). `NOTICE` lists the third-party work.
 
-Files adapted from PaperOrchestra (Google Research), each with its source in the PaperOrchestra repo:
+This plugin is an independent project. It is not affiliated with or endorsed by Google, the PaperOrchestra or AgentReview authors, or the Zotero project.
+
+Files adapted from Google's [PaperOrchestra](https://github.com/google-research/paper-orchestra) (Copyright 2026 Google LLC, Apache-2.0), each with its source file in that repo. Every one carries a header that names the source and says it was modified:
 
 - `skills/outline/SKILL.md`: `methods/prompts/outline_agent.py`
 - `skills/draft-section/SKILL.md`: `methods/prompts/section_writing_agent.py`
@@ -130,5 +132,7 @@ Files adapted from PaperOrchestra (Google Research), each with its source in the
 - `skills/research-rules/references/outline-format.md`: `methods/prompts/outline_agent.py`
 - `skills/research-rules/references/paper-writing.md`: `methods/prompts/content_refinement_agent.py`, `methods/prompts/literature_review_agent.py`, `methods/prompts/section_writing_agent.py`
 - `skills/research-rules/references/review-rubric.md`: `autoraters/agent_review.py`, `methods/prompts/content_refinement_agent.py`
+
+PaperOrchestra's `autoraters/agent_review.py` in turn adapts the reviewer role descriptions of [AgentReview](https://github.com/Ahren09/AgentReview) (Apache-2.0), so the review rubric and `/mock-review` credit it too.
 
 The `templates/paper` LaTeX template is not derived from PaperOrchestra. No PaperOrchestra `.sty`, `.bst` or `.cls` file is included.

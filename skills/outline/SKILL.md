@@ -3,6 +3,7 @@ name: outline
 description: Write or update the "Paper outline" section of the plan doc, with a section plan, a plotting plan and citation needs. Does not write LaTeX.
 argument-hint: "[focus, e.g. a section or a figure]"
 disable-model-invocation: true
+license: Apache-2.0
 allowed-tools: Read, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(git diff *)
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/outline_agent.py. -->

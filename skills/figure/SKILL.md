@@ -3,6 +3,7 @@ name: figure
 description: Make one figure from the outline's plotting plan as code in the repo plus rendered output, then check it against the data.
 argument-hint: "[figure_id, e.g. fig_accuracy]"
 disable-model-invocation: true
+license: Apache-2.0
 allowed-tools: Read, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(python figures/*), Bash(dot *), Bash(git diff *)
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/outline_agent.py, methods/agents/plotting_agent.py. -->

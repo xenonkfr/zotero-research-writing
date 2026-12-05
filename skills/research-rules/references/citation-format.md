@@ -6,7 +6,7 @@
 [Name](url) [@key, location] <symbol>
 ```
 
-Example: `[TraceScope](https://arxiv.org/abs/2604.21840) [@zhang2026tracescope, §5.5] ✓`
+Example: `[ExampleSys](https://arxiv.org/abs/0000.00000) [@smith2020examplesys, §5.5] ✓`
 
 - `Name`: short work name readers recognize (tool, system or first-author name).
 - `url`: canonical link. For arXiv use `https://arxiv.org/abs/<id>` with no version suffix. The checker fails if the arXiv id differs from the entry's `eprint` field.
@@ -47,20 +47,20 @@ This section applies to the files listed in `tex` in `research.config.json`. Eac
 A comment directly above the `\cite` (a block of comment lines is fine):
 
 ```
-% [@zhang2026tracescope, Sec. 5.5]
-Prior work traces agent calls~\cite{zhang2026tracescope}.
+% [@smith2020examplesys, Sec. 5.5]
+Prior work measures this effect~\cite{smith2020examplesys}.
 ```
 
 A comment on the same line:
 
 ```
-Prior work traces agent calls~\cite{zhang2026tracescope}. % [@zhang2026tracescope, Sec. 5.5]
+Prior work measures this effect~\cite{smith2020examplesys}. % [@smith2020examplesys, Sec. 5.5]
 ```
 
 The optional argument of `\cite` (standard LaTeX; with natbib, the second of two optional arguments), for one key only. The text in `[...]` is the location:
 
 ```
-\cite[Sec. 3]{zhang2026tracescope}
+\cite[Sec. 3]{smith2020examplesys}
 ```
 
 Several keys: one comment that gives a location for every key.
@@ -73,7 +73,7 @@ Both report this~\cite{a,b}.
 A source that is not in the bib yet:
 
 ```
-% TODO cite: Zhang (Exact Title of the Paper)
+% TODO cite: Smith (Exact Title of the Paper)
 ```
 
 - The checker reads `\cite`, `\citep`, `\citet`, `\citeauthor` and `\nocite`, follows `\input` and `\include`, and handles a command that wraps over several lines.

@@ -13,7 +13,7 @@ Never type a field from memory. Fetch, then copy.
 
 ## Entry conventions
 
-- Key: `<firstauthorlastname><year><shortword>`, lowercase, e.g. `zhang2026tracescope`. Check that the key is unused in every configured bib file.
+- Key: `<firstauthorlastname><year><shortword>`, lowercase, e.g. `smith2020examplesys`. Check that the key is unused in every configured bib file.
 - Papers and preprints go in the papers bib; everything else in the web bib (see `bibs` in `research.config.json`).
 - arXiv entries carry `eprint = {<id>}` (no version) and `archivePrefix = {arXiv}`. The checker matches arXiv links against `eprint`.
 - Keep braces balanced; the checker fails otherwise.

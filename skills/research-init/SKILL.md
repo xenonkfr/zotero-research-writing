@@ -17,7 +17,7 @@ Set up the current directory as a source-verified research project titled `$ARGU
 ## 1. Ask (one message, at most these four)
 
 1. Zotero collection name (default: the project title).
-2. Local folder where that collection's PDFs are stored as linked files (e.g. `G:\My Drive\Zotero_Library\<collection>`).
+2. Local folder where that collection's PDFs are stored as linked files (e.g. `D:/Zotero_Library/<collection>` or `~/Zotero_Library/<collection>`).
 3. Main venues to watch for prior work (optional, for `/find-gap`).
 4. Whether this directory should be a git repository (if it is not one already).
 

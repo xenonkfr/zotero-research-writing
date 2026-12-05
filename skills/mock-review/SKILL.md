@@ -3,6 +3,7 @@ name: mock-review
 description: Write a critical mock peer review of the paper in this project and save it to reviews/. Read-only.
 argument-hint: "[focus, e.g. 'methods' or 'claims vs results']"
 disable-model-invocation: true
+license: Apache-2.0
 disallowed-tools: Edit, Write, NotebookEdit
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). -->

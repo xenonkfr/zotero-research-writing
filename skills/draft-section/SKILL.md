@@ -3,6 +3,7 @@ name: draft-section
 description: Write or extend one section of the paper's LaTeX from the outline, with citations only from the bib files and numbers only from the results file.
 argument-hint: "[section name, e.g. Related Work]"
 disable-model-invocation: true
+license: Apache-2.0
 allowed-tools: Read, Edit, Grep, Glob, Bash(python *check_citations.py*), Bash(git diff *), Bash(git status *)
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). Modified 2026 from paper-orchestra methods/prompts/section_writing_agent.py. -->

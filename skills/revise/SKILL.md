@@ -3,6 +3,7 @@ name: revise
 description: Revise the paper with targeted edits that answer one review file from reviews/. Logs every change in worklog.md.
 argument-hint: "[reviews/<file>.md]"
 disable-model-invocation: true
+license: Apache-2.0
 ---
 <!-- Copyright 2026 Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE). -->
 <!-- Modified 2026 from paper-orchestra methods/agents/content_refinement_agent.py and methods/prompts/content_refinement_agent.py. -->

@@ -4,7 +4,7 @@
 
 These rules apply to every writing skill: `/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise` and `/format-check`. `/mock-review` only reads and reports: the "Targeted edits" and "Finish" sections apply to the editing skills (`/outline`, `/draft-section`, `/figure`, `/revise`, `/format-check`). `/mock-review` may run the checker and report its output, but it changes nothing. They add to the research rules in `SKILL.md`. Read `research.config.json` first: it names the `tex` files, the `results` file and the `paper` settings used below.
 
-Several rules are adapted from PaperOrchestra (Apache-2.0, Google Research). Where this plugin differs from it, the text says so.
+Several rules are adapted from Google's PaperOrchestra (Apache-2.0, https://github.com/google-research/paper-orchestra). Where this plugin differs from it, the text says so.
 
 ## Numbers
 
