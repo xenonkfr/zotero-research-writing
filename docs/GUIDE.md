@@ -18,7 +18,7 @@ Commands are typed in Claude Code. The README has the reference tables; this fil
 ## 1. One-time setup on each computer
 
 1. **Zotero desktop** with a linked-file manager (Attanger or ZotMoov), set to store PDFs as linked files in a synced folder. In Zotero settings → Advanced, turn on *Allow other applications on this computer to communicate with Zotero*.
-2. **Zotero MCP server**: `uv tool install "zotero-mcp-server[semantic]"` (or `pipx install ...`). It must be on your PATH as `zotero-mcp`.
+2. **Zotero MCP server**: `uv tool install "zotero-mcp-server[semantic]==0.17.5"` (or `pipx install ...`). It must be on your PATH as `zotero-mcp`. The skills use the tool names of 0.17.5; other versions may name tools differently.
 3. **Python 3.9 or newer**, on your PATH as `python`.
 4. **The plugin**:
    ```
@@ -32,7 +32,7 @@ Commands are typed in Claude Code. The README has the reference tables; this fil
 
 | Check | How | Good result |
 | --- | --- | --- |
-| MCP server is installed | `zotero-mcp version` in a terminal | A version number |
+| MCP server is installed | `zotero-mcp version` in a terminal | `Zotero MCP v0.17.5` |
 | Claude Code sees the server | `/mcp` | `zotero` is listed as connected |
 | Zotero is reachable | Open Zotero desktop, then ask Claude "list my Zotero collections" | Your collections, with keys |
 | Python is found | `python --version` | 3.9 or newer |
@@ -271,7 +271,7 @@ A gap check (`checks/<date>-<topic>.md`) has five parts: a verdict per claim (op
 | Two sets of Zotero tools | A user-level `zotero` MCP server is also set up | `claude mcp remove zotero -s user` |
 | Two plugins named `zotero-research` | Another marketplace also provides one | `/plugin`, then disable one of them |
 | `/add-papers` stops at "check the binding" | The collection was renamed or deleted, or the key is empty | `/research-init bind` |
-| `/find-gap` says semantic search is not installed | The MCP server was installed without the `semantic` extra | Reinstall with `"zotero-mcp-server[semantic]"` |
+| `/find-gap` says semantic search is not installed | The MCP server was installed without the `semantic` extra | Reinstall with `"zotero-mcp-server[semantic]==0.17.5"` |
 | `WARN results: ... not found` | `results` or a `sources` path points to a file that moved | Fix the path in `research.config.json` |
 | `FAIL ...: not valid UTF-8` | A bib or doc was saved in another encoding | Save it as UTF-8 |
 | Claude's commits are blocked | The checker reports FAIL | Run `/check-citations`; or set `"commit_gate": false` |

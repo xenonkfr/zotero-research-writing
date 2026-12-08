@@ -18,8 +18,8 @@ Check that the file exists and is larger than a few KB; open it and confirm the 
 
 ## Link it in Zotero
 
-1. Add the page item: `zotero_add_by_url(url=..., collections=[...], attach_mode="none", if_exists="file")`.
-2. Attach the snapshot as a **linked file** (not an upload). If the MCP server has no linked-file tool, tell the user to drag the PDF onto the item in Zotero desktop with Ctrl+Shift (Windows) or Cmd+Option (macOS), which creates a link.
+1. Add the page item: `zotero_add_item(source="<url>", collections=["<collection_key>"], attach_mode="none", if_exists="file")`.
+2. Attach the snapshot as a **linked file** (not an upload): `zotero_attach_file(item_key, file_path="<absolute path of the snapshot>", link_mode="linked")`. The default `link_mode` is `import`, which uploads, so always pass `linked`. If the call fails, tell the user to drag the PDF onto the item in Zotero desktop with Ctrl+Shift (Windows) or Cmd+Option (macOS), which creates a link.
 3. Put the snapshot date in the attachment title and the item's access date. The file plugin may rename the file itself.
 
 ## Quote it

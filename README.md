@@ -36,9 +36,9 @@ The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review
 1. **Zotero desktop**, with a linked-file manager such as Attanger or ZotMoov, set to store PDFs as linked files in a synced folder (e.g. `D:/Zotero_Library/<collection>` on Windows, `~/Zotero_Library/<collection>` on macOS or Linux). In Zotero settings → Advanced, enable *Allow other applications on this computer to communicate with Zotero* so the local API is on.
 2. **Zotero MCP server**, on your PATH as `zotero-mcp`:
    ```
-   uv tool install "zotero-mcp-server[semantic]"
+   uv tool install "zotero-mcp-server[semantic]==0.17.5"
    ```
-   (or `pipx install "zotero-mcp-server[semantic]"`). The `semantic` extra enables `zotero_semantic_search`, which `/find-gap` uses.
+   (or `pipx install "zotero-mcp-server[semantic]==0.17.5"`). The `semantic` extra enables `zotero_semantic_search`, which `/find-gap` uses. The skills use the tool names of 0.17.5; other versions may name tools differently.
 3. **Python 3.9 or newer** on PATH as `python`, for the citation checker and the commit gate. Standard library only.
 4. **Install the plugin** in Claude Code:
    ```

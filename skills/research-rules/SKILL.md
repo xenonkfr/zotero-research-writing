@@ -45,7 +45,7 @@ Read `research.config.json` at the project root first. It names the files, the Z
 The library is reached through the plugin's Zotero MCP server: reads go through Zotero desktop, writes through the web API. Zotero tools are named here in short form. The full tool name is `mcp__plugin_zotero-research_zotero__<name>`. Full rules and the reasons for them: `references/zotero-storage.md`. In short:
 
 - **Read local first.** Before fetching a source from the web, look for it in the configured collection (`zotero_semantic_search`, `zotero_search_items`) and read the linked PDF (`zotero_get_item_fulltext`, `zotero_read_pdf_pages`, or the file in `zotero.pdf_folder`).
-- **Add metadata only.** Always pass `attach_mode="none"`, and `if_exists="file"` so nothing is duplicated. Prefer `zotero_add_by_doi`, then `zotero_add_by_url` (arXiv). Avoid `zotero_add_by_bibtex`: it has pulled open-access PDFs even with `attach_mode="none"`.
+- **Add metadata only.** Add with `zotero_add_item`: `source` is the DOI, else the arXiv URL. Always pass `attach_mode="none"`, because the default `auto` attaches an open-access PDF, and `if_exists="file"` so nothing is duplicated.
 - **Never upload files** to Zotero's online storage. After adding items, tell the user to select them in Zotero desktop and run **Find Available PDFs**, so their file manager (e.g. Attanger) stores the PDFs as linked files in the synced folder.
 - **Never delete or merge Zotero items** without asking.
 

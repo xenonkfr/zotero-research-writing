@@ -49,7 +49,7 @@ The project is tied to one Zotero collection by its key, `zotero.collection_key`
 - Look up the collection: `zotero_search_collections` with the name. Count only collections whose name is exactly the name asked for.
 - One match: use it. Tell the user it already exists and how many items it holds, so they know the project is joining an existing collection.
 - Several matches: list each with its key and parent collection, and ask which one. Do not pick.
-- No match: create it with `zotero_create_collection` (this is a write; say so before calling it).
+- No match: create it with `zotero_manage_collection(action="create", name=...)` (this is a write; say so before calling it).
 - Put the collection key into `research.config.json` (`zotero.collection_key`).
 - If the Zotero tools are not available, tell the user to open Zotero desktop and to check the plugin options with `/plugin configure zotero-research@zotero-research-writing-marketplace`, then continue with the files.
 
@@ -99,7 +99,7 @@ The binding is `zotero.collection_key`. `zotero.collection` is the name people s
 
 ### Name given: change the binding
 
-1. Look the name up as in step 3 ("Zotero"): one exact match is used, several are listed with key, parent and item count for the user to choose, none means asking before `zotero_create_collection`.
+1. Look the name up as in step 3 ("Zotero"): one exact match is used, several are listed with key, parent and item count for the user to choose, none means asking before `zotero_manage_collection(action="create", name=...)`.
 2. Ask once whether the PDF folder changes too.
 3. Show the change as old → new for `zotero.collection`, `zotero.collection_key` and, if it changes, `zotero.pdf_folder`. Wait for the user's yes.
 4. Edit only those keys in `research.config.json`. This is the one case where this skill edits an existing config.

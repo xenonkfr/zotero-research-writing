@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 (2026-12-08)
+
+Changed
+
+- The install command pins `zotero-mcp-server[semantic]==0.17.5`, the version whose tool names the skills use. With another version installed, reinstall with that command.
+- `/add-papers` checks at the end of a batch that no item it created has an attachment.
+- `/find-gap` runs semantic and keyword search together, over every Zotero library; chases citations forward and backward from the 3–5 closest works; reads those works in full; and says for each verdict whether it rests on full text or on abstracts. Limits reports a metadata-only search index.
+
+Fixed
+
+- The skills named six Zotero tools that zotero-mcp-server 0.17.5 does not have. They now use `zotero_add_item`, `zotero_attach_file`, `zotero_manage_collection` and `zotero_semantic_search`.
+- The duplicate check no longer says `zotero_search_items` can look up a DOI.
+
 ## 0.3.0 (2026-12-05)
 
 Added
