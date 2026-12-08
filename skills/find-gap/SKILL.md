@@ -22,15 +22,15 @@ The user's library is the cheapest and most trusted source. Zotero tools are nam
 
 - Check `zotero_get_search_database_status` once.
   - Semantic search installed: run both searches. Run `zotero_semantic_search` with 3–6 phrasings per claim (run `zotero_update_search_database` first if the database is empty or stale). Run `zotero_search_items` on exact terms (tool names, acronyms, system names). Merge the results and deduplicate by item key.
-  - Keyword calls use `qmode="everything"` and one term per query. The default mode matches only title, creators and year, and every extra word narrows the match.
+  - Keyword calls use `qmode="everything"` and one term or short phrase per query. The default mode matches only title, creators and year, and every extra word narrows the match.
   - Pass `search_all_libraries=True` to both searches so group libraries are covered. Record the library of each hit. Writes elsewhere in the plugin still go only to the configured collection.
-  - If you updated the database, read the status again. If it shows passage-level records, also run `zotero_semantic_search` with `level="passages"` on the same phrasings.
+  - If the status shows passage-level records (read it again after an update), also run `zotero_semantic_search` with `level="passages"` on the same phrasings. Passage hits give a page and section; article hits do not.
   - If the status shows 0 passage-level records, write "metadata-only index; PDF passages not searched" in Limits and give the user the command `zotero-mcp update-db --fulltext`. Do not run a full-text build yourself.
   - Semantic search not installed: use `zotero_search_items` only, with the same arguments. Write in Limits: "library searched by keyword only (titles, authors, abstracts); no topic matching and no PDF passages".
 - If the Zotero tools fail to connect, ask the user to open Zotero desktop; do not skip the library search silently.
 - `zotero_get_collection_items` with `zotero.collection_key` from `research.config.json` for a full list. If the key is empty or the call fails, tell the user to run `/research-init bind`, and record in Limits that the collection was not listed.
 - For each hit that bears on a claim, read the relevant part (`zotero_get_item_fulltext`, or `zotero_read_pdf_pages` for page-exact locations) and note the exact location.
-- For leads, run `zotero_semantic_search` with the title and abstract of each of the 2–3 closest items as the query.
+- For leads, run `zotero_semantic_search` with the title and abstract of each of the 2–3 closest items as the query. If an item has no abstract in Zotero, take it from the first page of its PDF.
 
 ## 3. Search the literature
 
@@ -43,13 +43,13 @@ Plan the queries before running them: claim keywords × setting × method, 8–2
   - Forward: `/graph/v1/paper/{id}/citations`. Backward: `/graph/v1/paper/{id}/references`. Use `fields=title,year,externalIds` and a `limit`. `{id}` can be `ARXIV:<id>` or `DOI:<doi>`, so no lookup is needed. Results are under `data[].citingPaper` and `data[].citedPaper`.
   - Get each seed's totals from `/graph/v1/paper/{id}?fields=title,citationCount,referenceCount`. If a seed has more citers than the `limit`, record in Limits how many were screened out of how many.
   - Screen by title, then read the abstracts of the relevant ones.
-  - Without an API key, wait between requests and back off on HTTP 429.
+  - Without an API key, wait at least 5 s between requests. On HTTP 429, back off (10 s, 20 s, 40 s, then 60 s) and retry. If a request still fails after about 5 minutes, go on with arXiv and Crossref and record it in Limits.
 - **Venue accepted-paper pages** for the main venues in the field this year and last (ask the user which venues if `research.config.json` has no `venues` list).
 - **Web search** for industry and vendor work when the claim concerns deployed systems.
 
 For each candidate that might affect a claim, read at least the abstract, and the section that matters. Record the exact location. Exclude works already in the bib files.
 
-For the 3–5 closest works, full text is required: the Zotero PDF if there is one, else `https://arxiv.org/html/<id>`, else the PDF. Abstract-only is fine for the rest. A close work whose full text cannot be opened goes in Limits.
+Pick the 3–5 closest works after this search, from the library hits and the new finds together. For them, full text is required: the Zotero PDF if there is one, else `https://arxiv.org/html/<id>`, else the PDF. Abstract-only is fine for the rest. A close work whose full text cannot be opened goes in Limits.
 
 To stay inside the context budget on large searches, delegate batches of queries to subagents that return only a table (work, link, one line of relevance, location), then read the top candidates yourself.
 

@@ -13,7 +13,7 @@ Checked **<Mon D, YYYY>** against `<plan file>` (<sections>). Read-only check: t
 | Claim | Status | Summary |
 | --- | --- | --- |
 | <claim 1> | ✓ open | <one line, naming the closest work> (full text) |
-| <claim 2> | ⚠ partly covered | <what is covered, what stays open> (abstracts only) |
+| <claim 2> | ⚠ partly covered | <what is covered, what stays open> (full text for <work>; abstracts only for the rest) |
 
 **Suggested claim wording:** *<narrowed claim that the evidence supports>*
 

@@ -39,7 +39,7 @@ Never upload a PDF. Always pass `attach_mode="none"`: the default `auto` attache
 
 ## 3. Finish
 
-1. Call `zotero_get_item_children` once with the keys of all items created in this batch. None may show an attachment, except the linked snapshot you attached to a web source. If another one does, tell the user which item; do not delete it. An attachment on an item that already existed is expected.
+1. Each add response should say the PDF was skipped. Then call `zotero_get_item_children` once with the keys of all items created in this batch. Reads go through Zotero desktop, so a new item can be missing for a minute until it syncs: if a key is not found, wait and retry. None may show an attachment, except the linked snapshot you attached to a web source. If another one does, tell the user which item; do not delete it. An attachment on an item that already existed is expected.
 2. Run `zotero_update_search_database` once for the batch.
 3. Run the checker (`/check-citations`). New entries are uncited, so they show as INFO lines; there must be no FAIL.
 4. Report a table: key, title, bib file, Zotero status (added / already there / failed).
