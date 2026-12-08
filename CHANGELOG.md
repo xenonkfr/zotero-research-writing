@@ -7,6 +7,8 @@ Changed
 - The install command pins `zotero-mcp-server[semantic]==0.17.5`, the version whose tool names the skills use. With another version installed, reinstall with that command.
 - `/add-papers` checks at the end of a batch that no item it created has an attachment.
 - `/find-gap` runs semantic and keyword search together, over every Zotero library; chases citations forward and backward from the 3–5 closest works; reads those works in full; and says for each verdict whether it rests on full text or on abstracts. Limits reports a metadata-only search index.
+- The README and the guide describe these changes, and the README says that `/find-gap` reads every Zotero library.
+- `NOTICE` credits zotero-mcp-server for the tool schemas in the eval mocks.
 
 Fixed
 

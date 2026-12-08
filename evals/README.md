@@ -1,6 +1,6 @@
 # Eval suite
 
-Three smoke cases that check the model-invocable skills start on the requests they are meant for. The Zotero MCP server is mocked (`mocks/zotero/`), so no Zotero and no API key are needed.
+Three smoke cases that check the model-invocable skills start on the requests they are meant for. The Zotero MCP server is mocked (`mocks/zotero/`), so no Zotero and no API key are needed. `mocks/zotero/_tools.json` holds the tool schemas as [zotero-mcp-server](https://github.com/54yyyu/zotero-mcp) 0.17.5 lists them (MIT; see `NOTICE`).
 
 Run from the plugin root:
 

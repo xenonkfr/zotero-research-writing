@@ -2,7 +2,7 @@
 
 A Claude Code plugin for source-verified research on top of Zotero:
 
-- **Find research gaps.** It searches your Zotero collection first, then arXiv, Crossref, Semantic Scholar and venue pages, and writes a dated check with a verdict per novelty claim.
+- **Find research gaps.** It searches your Zotero libraries first, then arXiv, Crossref, Semantic Scholar and venue pages, and writes a dated check with a verdict per novelty claim.
 - **Find and store papers.** It builds BibTeX entries from fetched metadata (never from memory), logs where each came from, and files each work in Zotero as metadata only. Your PDF manager stores the PDFs as linked files.
 - **Keep claims checkable.** Every claim is written as `[Name](url) [@key, location]`, and a stdlib-only checker gates every commit.
 - **Write LaTeX papers with verified citations.** Outline, draft, figures, mock review, revise and format check, with every `\cite` tied to a bib entry and every number tied to a results file. Adapted from Google's [PaperOrchestra](https://github.com/google-research/paper-orchestra).
@@ -143,7 +143,8 @@ Facts come only from sources opened in the session. Bib entries are built from f
 ## What the plugin runs and sends
 
 - **Zotero.** The `zotero-mcp` server reads your library through Zotero desktop on `localhost:23119`, and writes item metadata and collections through `api.zotero.org` with your API key. It never uploads files.
-- **Literature lookups.** `/find-gap` and `/add-papers` query `export.arxiv.org`, `arxiv.org`, `api.crossref.org`, `doi.org` and `api.semanticscholar.org`, and may open venue pages and run web searches. Queries contain your search terms and paper identifiers.
+- **Library search.** `/find-gap` searches every Zotero library on this computer, group libraries included, and the check file it writes names the works it finds there. Writes go only to the project's collection.
+- **Literature lookups.** `/find-gap` and `/add-papers` query `export.arxiv.org`, `arxiv.org`, `api.crossref.org`, `doi.org` and `api.semanticscholar.org`, and may open venue pages and run web searches. Queries contain your search terms and paper identifiers; the citation lookups on Semantic Scholar send the arXiv id or DOI of each work they start from.
 - **Local scripts.** `scripts/check_citations.py` (reads the files named in the config), `scripts/save_review.py` (writes one new file in `reviews/`) and `scripts/commit_gate.py` (the hook). All are standard-library Python.
 - **`/figure`** runs the plotting scripts it writes under `figures/` without asking each time, and may run `dot` and `pdflatex`. It does not run your experiment code.
 - Your API key is stored in the OS credential store. It is not written to any project file.

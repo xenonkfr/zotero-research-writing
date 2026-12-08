@@ -171,8 +171,8 @@ The checker warns when `results` or a `sources` path is set but missing, so a mo
 /check-citations                        # 4
 ```
 
-1. **`/find-gap`** turns your claims into short, testable sentences, searches your Zotero collection first, then arXiv, Crossref, Semantic Scholar and venue pages, and writes one new file in `checks/` with a verdict per claim. It changes nothing else.
-2. **`/add-papers`** fetches metadata for each work, writes the bib entry and a log row, and adds the item to your Zotero collection as metadata only. Then **you** select the new items in Zotero desktop → right-click → **Find Available PDFs**, so your file manager stores the PDFs as linked files.
+1. **`/find-gap`** turns your claims into short, testable sentences and searches your Zotero libraries first: semantic and keyword search together, over every library, group libraries included. Then it searches arXiv, Crossref, Semantic Scholar and venue pages. It follows citations forward and backward from the 3–5 closest works and reads those works in full. It writes one new file in `checks/` with a verdict per claim, and each verdict says whether it rests on full text or on abstracts. It changes nothing else.
+2. **`/add-papers`** fetches metadata for each work, writes the bib entry and a log row, and adds the item to your Zotero collection as metadata only. At the end of a batch it checks that no item it created has an attachment. Then **you** select the new items in Zotero desktop → right-click → **Find Available PDFs**, so your file manager stores the PDFs as linked files.
 3. **`/ingest-check`** brings the check into the project: it adds the check's new works, writes a dated section in `verification.md`, asks which suggested plan edits to apply, applies them with a `decisions.md` row, runs the checker, and makes one commit. You start it yourself; Claude does not start it on its own, because it commits.
 4. **`/check-citations`** runs the checker and fixes FAIL lines. Add `--fix` to also fill in missing locations by opening each source.
 
@@ -259,7 +259,13 @@ RESULT: FAIL
 
 FAIL blocks a commit. WARN is for you to look at. INFO is backlog. For scripts and CI, `python scripts/check_citations.py --json` prints the same result as one JSON object, and the exit code is 0 for PASS, 1 for FAIL and 2 for a bad command line.
 
-A gap check (`checks/<date>-<topic>.md`) has five parts: a verdict per claim (open, partly covered, covered), the new prior work with the location of the relevant passage, notes on works already cited, suggested plan edits (not applied), and the limits of the search (every query with its hit count).
+A gap check (`checks/<date>-<topic>.md`) has five parts:
+
+1. A verdict per claim (open, partly covered, covered), which says whether it rests on full text or on abstracts.
+2. The new prior work, with the location of the relevant passage and the depth read (full text or abstract).
+3. Notes on works already cited.
+4. Suggested plan edits (not applied).
+5. The limits of the search: every query with its hit count, the works the citation search started from with how many of their citations and references were screened, close works that could not be opened in full, and a note when the Zotero search index holds metadata only.
 
 ## 10. Troubleshooting
 
@@ -272,6 +278,8 @@ A gap check (`checks/<date>-<topic>.md`) has five parts: a verdict per claim (op
 | Two plugins named `zotero-research` | Another marketplace also provides one | `/plugin`, then disable one of them |
 | `/add-papers` stops at "check the binding" | The collection was renamed or deleted, or the key is empty | `/research-init bind` |
 | `/find-gap` says semantic search is not installed | The MCP server was installed without the `semantic` extra | Reinstall with `"zotero-mcp-server[semantic]==0.17.5"` |
+| A gap check says "metadata-only index; PDF passages not searched" | The semantic index has no passage-level records | Run `zotero-mcp update-db --fulltext` in a terminal. Later checks then search PDF passages |
+| A command calls a Zotero tool that does not exist | Another version of the MCP server is installed | Reinstall with `"zotero-mcp-server[semantic]==0.17.5"`; `zotero-mcp version` should print `Zotero MCP v0.17.5` |
 | `WARN results: ... not found` | `results` or a `sources` path points to a file that moved | Fix the path in `research.config.json` |
 | `FAIL ...: not valid UTF-8` | A bib or doc was saved in another encoding | Save it as UTF-8 |
 | Claude's commits are blocked | The checker reports FAIL | Run `/check-citations`; or set `"commit_gate": false` |

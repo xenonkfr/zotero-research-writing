@@ -2,12 +2,13 @@ zotero-research
 Copyright (c) 2026 xenonkfr
 
 This plugin is licensed under the MIT License (see LICENSE), except for the
-files listed below, which are adapted from third-party work and licensed under
-the Apache License, Version 2.0 (see LICENSE-APACHE).
+files listed below under PaperOrchestra and AgentReview, which are adapted from
+third-party work and licensed under the Apache License, Version 2.0 (see
+LICENSE-APACHE).
 
 This plugin is an independent project. It is not affiliated with, sponsored by
-or endorsed by Google, the PaperOrchestra authors, the AgentReview authors or
-the Zotero project.
+or endorsed by Google, the PaperOrchestra authors, the AgentReview authors, the
+zotero-mcp-server authors or the Zotero project.
 
 --------------------------------------------------------------------------------
 
@@ -40,3 +41,14 @@ PaperOrchestra's autorater (autoraters/agent_review.py) adapts the reviewer role
 descriptions of AgentReview. The review rubric in
 skills/research-rules/references/review-rubric.md and skills/mock-review/SKILL.md
 is adapted from that autorater.
+
+--------------------------------------------------------------------------------
+
+zotero-mcp-server
+https://github.com/54yyyu/zotero-mcp
+Copyright (c) 2025 Zotero MCP Contributors
+Licensed under the MIT License
+
+evals/mocks/zotero/_tools.json holds the names, descriptions and input schemas
+of five tools as zotero-mcp-server 0.17.5 lists them. Only the eval suite uses
+this file. The text of the MIT License is the same as in LICENSE.
