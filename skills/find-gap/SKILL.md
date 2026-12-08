@@ -29,7 +29,7 @@ The user's library is the cheapest and most trusted source. Zotero tools are nam
   - Semantic search not installed: use `zotero_search_items` only, with the same arguments. Write in Limits: "library searched by keyword only (titles, authors, abstracts); no topic matching and no PDF passages".
 - If the Zotero tools fail to connect, ask the user to open Zotero desktop; do not skip the library search silently.
 - `zotero_get_collection_items` with `zotero.collection_key` from `research.config.json` for a full list. If the key is empty or the call fails, tell the user to run `/research-init bind`, and record in Limits that the collection was not listed.
-- For each hit that bears on a claim, read the relevant part (`zotero_get_item_fulltext`, or `zotero_read_pdf_pages` for page-exact locations) and note the exact location.
+- For each hit that bears on a claim, read the relevant part (`zotero_get_item_fulltext`, or `zotero_read_pdf_pages` for page-exact locations) and note the exact location. `zotero_get_item_fulltext` stops after the first 10 pages and marks the result `TRUNCATED`; read the rest with `zotero_read_pdf_pages` from the page it names.
 - For leads, run `zotero_semantic_search` with the title and abstract of each of the 2–3 closest items as the query. If an item has no abstract in Zotero, take it from the first page of its PDF.
 
 ## 3. Search the literature
@@ -44,8 +44,8 @@ Plan the queries before running them: claim keywords × setting × method, 8–2
   - Get each seed's totals from `/graph/v1/paper/{id}?fields=title,citationCount,referenceCount`. If a seed has more citers than the `limit`, record in Limits how many were screened out of how many.
   - Screen by title, then read the abstracts of the relevant ones.
   - Without an API key, wait at least 5 s between requests. On HTTP 429, back off (10 s, 20 s, 40 s, then 60 s) and retry. If a request still fails after about 5 minutes, go on with arXiv and Crossref and record it in Limits.
-- **Venue accepted-paper pages** for the main venues in the field this year and last (ask the user which venues if `research.config.json` has no `venues` list).
-- **Web search** for industry and vendor work when the claim concerns deployed systems.
+- **Venue accepted-paper pages** for the main venues in the field this year and last (ask the user which venues if `research.config.json` has no `venues` list). These pages list hundreds of titles and are too long for one fetch: download the page and extract the titles, screen every title, then read the abstracts of the matches. Record in Limits the venue, year and number of titles screened.
+- **Web search** for industry and vendor work when the claim concerns deployed systems. Name the products and vendors in the query; generic queries return mostly papers. Open each source before using it: a search snippet is not text read in this session.
 
 For each candidate that might affect a claim, read at least the abstract, and the section that matters. Record the exact location. Exclude works already in the bib files.
 

@@ -1,0 +1,175 @@
+{
+  "tools": [
+    {
+      "name": "zotero_get_collection_items",
+      "description": "List the items in one collection. detail: 'keys_only', 'summary' (default, no abstracts) or 'full' (with abstracts). include_subcollections=True adds items in nested collections. Page with limit (default 50) and offset; the response names the next offset. To find papers on a topic, zotero_semantic_search is better.",
+      "inputSchema": {
+        "properties": {
+          "collection_key": {
+            "type": "string"
+          },
+          "detail": {
+            "default": "summary",
+            "enum": [
+              "keys_only",
+              "summary",
+              "full"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "default": 50,
+            "type": "integer"
+          },
+          "include_subcollections": {
+            "default": false,
+            "type": "boolean"
+          },
+          "offset": {
+            "default": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "collection_key"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "zotero_search_items",
+      "description": "Keyword search of item metadata: substring match on title, creators and year (qmode='everything' adds abstracts). Keep queries short, like 'Brewer 2011' or a surname: every extra word narrows the match. For topics or concepts use zotero_semantic_search. If nothing matches it retries simpler queries, then semantic search, and says so. tag: conditions that are ANDed; within one, ' OR ' alternates and a leading '-' excludes, e.g. ['methods OR methodology', '-draft']. Omit query to list items by tag alone (zotero_get_tags lists the names). item_type: '-attachment' (default) excludes attachments, or e.g. 'journalArticle'. limit: default 10. collection_key: search one collection (no retries); include_subcollections adds its subcollections. search_all_libraries=True searches every library and labels each result; needs a query, not with collection_key.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "default": "",
+            "type": "string"
+          },
+          "qmode": {
+            "default": "titleCreatorYear",
+            "enum": [
+              "titleCreatorYear",
+              "everything"
+            ],
+            "type": "string"
+          },
+          "item_type": {
+            "default": "-attachment",
+            "type": "string"
+          },
+          "limit": {
+            "default": 10,
+            "type": "integer"
+          },
+          "tag": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "collection_key": {
+            "type": "string"
+          },
+          "include_subcollections": {
+            "default": false,
+            "type": "boolean"
+          },
+          "search_all_libraries": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "zotero_semantic_search",
+      "description": "Find papers by meaning, using embeddings: the best tool for topic questions ('papers about mindfulness-based therapy'). query: a topic or natural-language description. limit: default 10. full_passage=True returns the whole matched passage, not a short excerpt. filters: a metadata filter with one key per dict, e.g. {'item_type': 'journalArticle'}; keys item_type, item_key, citation_key, doi, publication, tags, has_fulltext; combine with {'$and': [{...}, {...}]}; there is no year filter. level: 'articles' (works on a topic) or 'passages' (where something is stated); default follows the chunking setting. Searches the active library; library_id picks another (0 or 'user', or a group ID), search_all_libraries=True searches every indexed library (not with library_id). Needs a built index: if results look empty or stale, check zotero_get_search_database_status and run zotero_update_search_database.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "limit": {
+            "default": 10,
+            "type": "integer"
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "search_all_libraries": {
+            "default": false,
+            "type": "boolean"
+          },
+          "full_passage": {
+            "default": false,
+            "type": "boolean"
+          },
+          "level": {
+            "enum": [
+              "articles",
+              "passages"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "zotero_get_search_database_status",
+      "description": "Report the semantic index's state: item count, last update, embedding model, and whether the [semantic] extra is installed. Use it to judge whether zotero_semantic_search will find anything or zotero_update_search_database should run first.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "zotero_search_collections",
+      "description": "Find collections by name in the active library; returns their keys and parents. Case-insensitive substring on the collection's own name, and every word must match ('reading list' needs both). include_trashed=True also matches collections in the Trash.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "include_trashed": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    }
+  ]
+}
