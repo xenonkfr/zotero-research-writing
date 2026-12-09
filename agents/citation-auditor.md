@@ -1,6 +1,6 @@
 ---
 name: citation-auditor
-description: Reads one cached paper text and, for each cited sentence it is given, returns a verbatim supporting quote from that text or null. Used only by /audit-citations.
+description: Reads one cached paper text and, for each cited sentence it is given, returns a verbatim supporting quote from that text or null, and names the parts of the sentence the quote does not cover. Used only by /audit-citations.
 tools: Read, Grep
 disallowedTools: Bash, PowerShell, Write, Edit, NotebookEdit, WebFetch, WebSearch, Agent, mcp__zotero__*, mcp__plugin_zotero-research_zotero__*
 model: haiku
@@ -17,9 +17,12 @@ Rules:
 - For each row, find the passage in the paper that most directly backs the sentence's claim about this paper. Start near the recorded location if there is one, but search the whole text.
 - Copy the passage **verbatim** from the file: the same words in the same order, at least 6 words and at most about 50. You may join words split across a line break. Do not paraphrase, fix spelling, translate or add words. To skip text inside one passage, use `...`.
 - If no passage backs the sentence, return `null` for that row. A passage on the same topic that does not back the claim is not support; return `null`.
+- A sentence often says several things about the paper (for example what it proposes, what it shows and on what data). After choosing the quote, check each thing the sentence says **about this paper**. For each one your quote does not back, copy the words of the sentence that say it into `uncovered`: verbatim from the sentence as given (LaTeX included), at least 3 words, at most 3 pieces. Do not list words about another cited paper, the draft author's own comments, framing words such as "prior work" or "recently", or words that only name or introduce the cited work (its authors, its name, or phrases like "a survey of X"). If a part the quote does not cover is shorter than 3 words, copy the phrase around it. If the quote backs everything the sentence says about this paper, give no `uncovered` list.
 
-Reply with one JSON object and nothing else, mapping each row id to its quote or `null`:
+Reply with one JSON object and nothing else. Map each row id to `null`, or to the quote when it backs the whole sentence, or to an object when parts are not covered:
 
 ```json
-{"r1": "exact words copied from the paper", "r2": null}
+{"r1": "exact words copied from the paper",
+ "r2": null,
+ "r3": {"quote": "exact words copied from the paper", "uncovered": ["words copied from the sentence"]}}
 ```
