@@ -839,6 +839,68 @@ def code(text):
     return " ".join(str(text).replace("`", "'").split())
 
 
+REPORT_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md")
+AUDIT_LINE = re.compile(r'^<!-- audit section=("(?:[^"\\\n]|\\.)*") fingerprint=([0-9a-f]{12})'
+                        r'(?: written=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z))? -->$', re.M)
+
+
+def fingerprint(rows, entries):
+    """12 hex digits over the cited sentences (file, text, key, in order) and their bib entries
+    (sorted by key, fields sorted by name). Line numbers and line endings do not count."""
+    h = hashlib.sha256()
+
+    def add(item):
+        h.update(json.dumps(item, ensure_ascii=False).encode("utf-8") + b"\n")
+
+    for r in rows:
+        add(["row", r["file"], " ".join(r["sentence"].split()), r["key"], " ".join(r["location"].split())])
+    for key in sorted({r["key"] for r in rows}):
+        e = entries.get(key)
+        add(["bib", key, "missing"] if e is None else
+            ["bib", key, e["type"], sorted((n, " ".join(v.split())) for n, v in e["fields"].items())])
+    return h.hexdigest()[:12]
+
+
+def audit_line(section, fp, written):
+    """Hidden line a later run reads back; '-' is escaped so the comment cannot be closed early."""
+    sec = json.dumps(section, ensure_ascii=False).replace("-", chr(92) + "u002d")
+    return f"<!-- audit section={sec} fingerprint={fp} written={written} -->"
+
+
+def latest_report(root, section):
+    """(path, fingerprint) of the newest report for this section that has a fingerprint, or None.
+    Reads only. Newest means the latest write time recorded in the report (a time in the future
+    does not count), then the latest date in the file name, then the highest -N suffix."""
+    d = root / "audits"
+    if not d.is_dir():
+        return None
+    want, best = norm_title(section), None
+    soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    for p in d.iterdir():
+        m = REPORT_NAME.fullmatch(p.name)
+        if not m or p.is_symlink() or not p.is_file():
+            continue
+        try:
+            with p.open(encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4000)
+        except OSError:
+            continue
+        a = AUDIT_LINE.search(head)
+        if not a:
+            continue
+        try:
+            sec = json.loads(a.group(1))
+        except ValueError:
+            continue
+        if not isinstance(sec, str) or norm_title(sec) != want:
+            continue
+        written = a.group(3) if a.group(3) and a.group(3) <= soon else ""
+        rank = (written, m.group(1), int(m.group(2) or 1))  # the write time first: names can be reused
+        if best is None or rank > best[0]:
+            best = (rank, p, a.group(2))
+    return (best[1], best[2]) if best else None
+
+
 def report_path(root, today):
     d = audits_dir(root)
     p = d / f"{today}.md"
@@ -884,8 +946,12 @@ def write_report(root, rows, meta, bib, results, today, status=None):
         keys_of.setdefault(r["sid"], []).append(r["key"])
     out = [f"# Citation audit, {today}", "",
            f"Section: {md(meta['section'])}. Cited sentences: {meta['sentences']}. "
-           f"Rows: {len(rows)}. Papers: {meta['papers']}.", "",
-           "> **Read this first.** `quote found` means the source contains the quoted words. It does "
+           f"Rows: {len(rows)}. Papers: {meta['papers']}.", ""]
+    fp = meta.get("fingerprint")
+    if fp:
+        out += [f"Fingerprint: `{fp}` (changes when a cited sentence or its bib entry changes).", "",
+                audit_line(meta["section"], fp, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")), ""]
+    out += ["> **Read this first.** `quote found` means the source contains the quoted words. It does "
            "not mean the source supports the sentence: read each quote against its sentence. The "
            "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
            "One quote may back only one of several claims in a sentence; check every claim. "
@@ -900,7 +966,7 @@ def write_report(root, rows, meta, bib, results, today, status=None):
             out.append("None.")
         for r, res in group[g]:
             loc = f", recorded location: {md(r['location'])}" if r["location"] else ", no recorded location"
-            out += [f"### {md(r['file'])}:{r['line']}, `{code(r['key'])}`{loc}", "",
+            out += [f"### {r['id']} · {md(r['file'])}:{r['line']}, `{code(r['key'])}`{loc}", "",
                     f"Sentence ({r['sid']}): {md(r['sentence'], 600)}", "",
                     f"Result: {md(res['result'])}" + (f"; {md(res['note'])}." if res["note"] else ".")]
             note = source_note((status or {}).get(r["key"], {})).strip()
@@ -913,6 +979,9 @@ def write_report(root, rows, meta, bib, results, today, status=None):
                     out += ["", f"> Offered quote (not verified): \u201c{md(res['quote'], UNVERIFIED_CAP)}\u201d"]
             out += uncovered_lines(r, res, keys_of)
             out.append("")
+    result_of = {r["id"]: res["result"] for g in order for r, res in group[g]}
+    out += ["", f"## Index in paper order ({len(rows)})", "", "| Row | Place | Key | Result |", "| --- | --- | --- | --- |"]
+    out += [f"| {r['id']} | {md(r['file'])}:{r['line']} | {md(r['key'])} | {md(result_of[r['id']])} |" for r in rows]
     p = report_path(root, today)
     p.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
     return p, {g: len(v) for g, v in group.items()}, flagged
@@ -924,13 +993,18 @@ def cmd_rows(args, root, cfg):
     section = args.section or cfg["audit_section"]
     rows, warns = scan_rows(root, cfg, section)
     papers = sorted({r["key"] for r in rows})
-    meta = {"section": section, "sentences": len({r["sid"] for r in rows}), "papers": len(papers)}
+    meta = {"section": section, "sentences": len({r["sid"] for r in rows}), "papers": len(papers),
+            "fingerprint": fingerprint(rows, load_bibs(root, cfg))}
+    prev = latest_report(root, section)
     save_json(root, "rows.json", {"meta": meta, "rows": rows})
     for w in warns:
         print("WARN  " + w)
+    same = prev and {"report": prev[0].relative_to(root).as_posix(), "same": prev[1] == meta["fingerprint"]}
     if args.json:
-        print(json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1))
+        print(json.dumps({"meta": meta, "rows": rows, "previous": same or None}, ensure_ascii=False, indent=1))
         return
+    if same:
+        print(f"{'SAME' if same['same'] else 'CHANGED'}  report={same['report']}")
     for r in rows:
         print(f"{r['id']}\t{r['file']}:{r['line']}\t{r['key']}\t{r['location'] or '-'}\t{r['sentence']}")
     print(f'COUNT section="{section}" sentences={meta["sentences"]} rows={len(rows)} papers={len(papers)}')

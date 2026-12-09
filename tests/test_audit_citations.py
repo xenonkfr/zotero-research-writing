@@ -222,7 +222,13 @@ class EndToEnd(Project):
         self.assertIn("does not detect selective citing", text)
         heads = re.findall(r"^## (.+)$", text, re.M)
         self.assertEqual(heads, ["Bib entries with missing fields (2)", "No supporting quote found (2)",
-                                 "No source text (1)", "Quote found (2)"])
+                                 "No source text (1)", "Quote found (2)", "Index in paper order (5)"])
+        self.assertRegex(text, r"\nFingerprint: `[0-9a-f]{12}` ")
+        self.assertRegex(text, r'\n<!-- audit section="Related Work" fingerprint=[0-9a-f]{12} written=\d{4}-\d\d-\d\dT[\d:.]+Z -->\n')
+        self.assertRegex(text, r"\n### r5 · sections/related\.tex:7, `epsilon2018`")
+        index = text.split("## Index in paper order (5)")[1]
+        self.assertEqual(re.findall(r"^\| (r\d+) \|", index, re.M), ["r1", "r2", "r3", "r4", "r5"])
+        self.assertIn("| r1 | sections/related.tex:3 | alpha2020 | quote found |", index)
         top = text.split("## No source text")[0]
         self.assertIn("`epsilon2018`", top)
         self.assertIn("the offered quote is not in the source", top)
@@ -675,6 +681,106 @@ class CollectionScope(unittest.TestCase):
                 self.assertEqual(ac.project()[1]["zotero_collection"], want)
             finally:
                 os.chdir(cwd)
+
+
+class Fingerprint(Project):
+    ROWS = [{"id": "r1", "file": "a.tex", "line": 3, "sentence": "One  claim\r\nhere.", "key": "k1", "location": "p. 3"},
+            {"id": "r2", "file": "a.tex", "line": 9, "sentence": "Two.", "key": "k2", "location": ""}]
+    BIB = {"k1": {"type": "article", "fields": {"title": "T", "year": "2020"}},
+           "k2": {"type": "misc", "fields": {"title": "U"}}}
+
+    def fp(self, rows=None, bib=None):
+        return ac.fingerprint(rows or self.ROWS, bib or self.BIB)
+
+    def test_stable_against_layout(self):
+        base = self.fp()
+        moved = [dict(r, line=r["line"] + 40) for r in self.ROWS]
+        moved[0]["sentence"] = "One claim here."
+        reordered = {"k2": self.BIB["k2"], "k1": {"type": "article", "fields": {"year": "2020", "title": "T"}},
+                     "unused": {"type": "book", "fields": {"title": "Elsewhere"}}}
+        self.assertEqual(self.fp(moved, reordered), base)
+
+    def test_changes_with_sentence_key_or_entry(self):
+        base = self.fp()
+        self.assertNotEqual(self.fp([dict(self.ROWS[0], sentence="One claim there."), self.ROWS[1]]), base)
+        self.assertNotEqual(self.fp([self.ROWS[0], dict(self.ROWS[1], key="k1")]), base)
+        self.assertNotEqual(self.fp(bib={**self.BIB, "k2": {"type": "misc", "fields": {"title": "V"}}}), base)
+        self.assertNotEqual(self.fp(bib={"k1": self.BIB["k1"]}), base)  # k2 now missing
+        self.assertNotEqual(self.fp([dict(self.ROWS[0], location="p. 12"), self.ROWS[1]]), base)
+
+    def test_inherited_fields_count(self):
+        bib = self.tmp / "r.bib"
+        cfg = {"bibs": ["r.bib"]}
+        rows = [{"id": "r1", "file": "a.tex", "line": 1, "sentence": "S.", "key": "child", "location": ""}]
+        tmpl = "@inproceedings{child, title={C}, crossref={conf}}\n@proceedings{conf, title={%s}, year=2020}\n"
+        bib.write_text(tmpl % "Conf A", encoding="utf-8")
+        a = ac.fingerprint(rows, ac.load_bibs(self.tmp, cfg))
+        bib.write_text(tmpl % "Conf B", encoding="utf-8")
+        self.assertNotEqual(ac.fingerprint(rows, ac.load_bibs(self.tmp, cfg)), a)
+
+    def write(self, name, section, fp="0123456789ab", line=True, written="2026-01-01T00:00:00.000000Z"):
+        d = self.tmp / "audits"
+        d.mkdir(exist_ok=True)
+        body = "# Citation audit\n\n" + (ac.audit_line(section, fp, written) + "\n" if line else "")
+        (d / name).write_text(body, encoding="utf-8")
+
+    def test_latest_report(self):
+        self.assertIsNone(ac.latest_report(self.tmp, "Related Work"))
+        self.write("2026-01-02.md", "Related Work", "aaaaaaaaaaaa")
+        self.write("2026-01-02-2.md", "Related Work", "bbbbbbbbbbbb")
+        self.write("2026-01-02-10.md", "Related Work", "cccccccccccc")
+        self.write("2026-01-03.md", "Method", "dddddddddddd")
+        self.write("2026-01-04.md", "Related Work", line=False)  # an older format: no fingerprint
+        self.write("notes.md", "Related Work", "eeeeeeeeeeee")
+        p, fp = ac.latest_report(self.tmp, "related  WORK")
+        self.assertEqual((p.name, fp), ("2026-01-02-10.md", "cccccccccccc"))
+        self.assertFalse((self.tmp / "audits" / ".gitignore").exists())  # reading creates nothing
+        # a reused name: the report written last wins, whatever its file name
+        self.write("2026-01-01.md", "Related Work", "ffffffffffff", written="2026-03-01T00:00:00.000000Z")
+        self.assertEqual(ac.latest_report(self.tmp, "Related Work")[1], "ffffffffffff")
+        # a write time in the future does not pin the comparison
+        self.write("2026-01-05.md", "Related Work", "999999999999", written="9999-12-31T00:00:00.000000Z")
+        self.assertEqual(ac.latest_report(self.tmp, "Related Work")[1], "ffffffffffff")
+
+    def test_odd_section_names_round_trip(self):
+        for name in ['Results --> "and" notes', "Related Work & More_(x)", "Kapitel ü"]:
+            self.write("2026-02-01.md", name, "abcdefabcdef")
+            text = (self.tmp / "audits" / "2026-02-01.md").read_text(encoding="utf-8")
+            self.assertEqual(text.count("-->"), 1)
+            self.assertEqual(ac.latest_report(self.tmp, name)[1], "abcdefabcdef")
+
+    def test_rows_reports_same_or_changed(self):
+        shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
+        code, out = run(self.tmp, "rows")
+        self.assertNotIn("SAME", out)
+        self.assertNotIn("CHANGED", out)
+        (self.tmp / "q.json").write_text("{}", encoding="utf-8")
+        for args in (["bib"], ["fetch", "--text-dir", "texts"], ["verify", "--in", "q.json"],
+                     ["report", "--date", "2026-01-02"]):
+            self.assertEqual(run(self.tmp, *args)[0], 0)
+        code, out = run(self.tmp, "rows")
+        self.assertIn("SAME  report=audits/2026-01-02.md", out)
+        self.assertTrue(out.rstrip().splitlines()[-1].startswith("COUNT "))
+        tex = self.tmp / "sections" / "related.tex"
+        tex.write_text(tex.read_text(encoding="utf-8").replace("halves routing", "cuts routing"), encoding="utf-8")
+        code, out = run(self.tmp, "rows")
+        self.assertIn("CHANGED  report=audits/2026-01-02.md", out)
+        code, out = run(self.tmp, "rows", "--json")
+        self.assertEqual(json.loads(out)["previous"], {"report": "audits/2026-01-02.md", "same": False})
+
+    def test_old_cache_without_fingerprint(self):
+        shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
+        (self.tmp / "q.json").write_text("{}", encoding="utf-8")
+        for args in (["rows"], ["bib"], ["fetch", "--text-dir", "texts"], ["verify", "--in", "q.json"]):
+            self.assertEqual(run(self.tmp, *args)[0], 0)
+        p = self.tmp / "audits" / ".cache" / "rows.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        del data["meta"]["fingerprint"]
+        p.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(run(self.tmp, "report", "--date", "2026-01-02")[0], 0)
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        self.assertNotIn("Fingerprint", text)
+        self.assertNotIn("<!-- audit", text)
 
 
 if __name__ == "__main__":
