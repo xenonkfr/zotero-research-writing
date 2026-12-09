@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Changed
+
+- `/audit-citations`: one quote may back only one of several claims in a sentence. The agent may now name, next to its quote, up to three verbatim pieces of the cited sentence that the quote does not cover (`{"quote": "...", "uncovered": ["..."]}`; a plain quote or `null` still works). `verify` keeps a piece only if it is really in the sentence (LaTeX commands, cites and math ignored) and has three or more words. In the report, found rows with such pieces come first in "Quote found", show the pieces as the model's reading, and are counted in the heading; a sentence that cites other papers says so. `verify` and `report` print `uncovered_rows=N`. The report's opening note says to check every claim. Result words and report sections are unchanged.
+
 ## 0.4.0 (2026-12-09)
 
 Added
