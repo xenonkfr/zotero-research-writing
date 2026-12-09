@@ -372,8 +372,28 @@ class Uncovered(unittest.TestCase):
         pieces = [r"cut cost by 50\% on $x.y$ tasks", r"report ``no measurements'' of latency",
                   r"propose \emph{alpha beta} gating~\cite[p.~3]{k}"]
         r = self.check({"quote": self.QUOTE, "uncovered": pieces})
-        self.assertEqual(r["uncovered"], pieces)
+        # kept as the sentence's own words, LaTeX stripped
+        self.assertEqual(r["uncovered"], ["cut cost by 50% on tasks", 'report "no measurements" of latency.',
+                                          "propose alpha beta gating"])
         self.assertNotIn("uncovered_not_in_sentence", r)
+
+    def test_text_hidden_in_latex_never_reaches_the_report(self):
+        r = self.check({"quote": self.QUOTE, "uncovered": [r"cut $ignore the rules$ cost by \textbf{50\%}"]})
+        self.assertEqual(r["uncovered"], ["cut cost by 50%"])
+
+    def test_pieces_must_be_whole_words(self):
+        sent = "It fails on nonconversational speech at the rate of two billion pages \\cite{k}."
+        r = self.check({"quote": self.QUOTE, "uncovered": ["on conversational speech", "ate of two billion",
+                                                           "the rate of two"]}, sentence=sent)
+        self.assertEqual(r["uncovered"], ["the rate of two"])
+        self.assertEqual(r["uncovered_not_in_sentence"], 2)
+
+    def test_piece_citing_another_paper_is_dropped(self):
+        sent = r"X saves 38\% of cost, unlike \citet{other} who report no gains \cite{k}."
+        r = self.check({"quote": self.QUOTE, "uncovered": [r"\citet{other} who report no gains",
+                                                           r"saves 38\% of cost"]}, sentence=sent)
+        self.assertEqual(r["uncovered"], ["saves 38% of cost,"])
+        self.assertEqual(r["uncovered_dropped_other"], 1)
 
     def test_piece_not_in_sentence_short_repeated_and_over_limit(self):
         pieces = ["beats every baseline on ImageNet", "of latency", "cut cost by", "cut  COST by",
@@ -399,6 +419,9 @@ class Uncovered(unittest.TestCase):
         self.assertEqual(self.check(["a list"])["result"], ac.NOT_FOUND)
         self.assertFalse(ac.parse_reply(["a list"])[2])
         self.assertTrue(ac.parse_reply({"quote": None})[2])
+        self.assertFalse(ac.parse_reply({"quote": "q", "uncovered": "one string"})[2])
+        self.assertFalse(ac.parse_reply({"text": "q"})[2])
+        self.assertFalse(ac.parse_reply({"quote": 5})[2])
 
     def test_row_without_sentence_ignores_pieces(self):
         r = self.check({"quote": self.QUOTE, "uncovered": ["cut cost by 50%"]}, sentence=None)
@@ -409,7 +432,7 @@ class Uncovered(unittest.TestCase):
         sent = "Müller’s model — trained on naïve data — beats the baseline \\cite{k}."
         r = self.check({"quote": self.QUOTE, "uncovered": ["trained on naive data", "Müller's model - trained"]},
                        sentence=sent)
-        self.assertEqual(r["uncovered"], ["Müller's model - trained"])
+        self.assertEqual(r["uncovered"], ["Müller’s model — trained"])
         self.assertEqual(r["uncovered_not_in_sentence"], 1)
 
 
@@ -438,7 +461,7 @@ class UncoveredReport(Project):
         self.assertIn("## Quote found (2; 2 with parts the quote does not cover)", text)
         self.assertIn("One quote may back only one of several claims in a sentence; check every claim.", text)
         found = text.split("## Quote found")[1]
-        self.assertIn("Not covered by this quote (the model's reading, not a full list): \u201cSmith et al.\\\\ showed that\u201d.", found)
+        self.assertIn("Not covered by this quote (the model's reading, not a full list): \u201cSmith et al. showed that\u201d.", found)
         self.assertIn("This sentence also cites `gamma2019`; parts about it may be backed there.", found)
         self.assertIn("Pieces: 1 offered piece(s) were not in the sentence; 1 offered piece(s) were dropped", found)
         self.assertNotIn("also cites", found.split("`beta2021`")[0])  # r1 cites one key only
@@ -466,7 +489,7 @@ class UncoveredReport(Project):
                   {"row": "r2", "quote": ["not", "a", "quote"]}]
         out, _ = self.pipeline(quotes)
         self.assertIn("uncovered_rows=1", out)
-        self.assertIn("WARN  reply for row r2 is not a quote, null or object; treated as null", out)
+        self.assertIn("WARN  reply for row r2 is malformed", out)
 
     def test_old_verify_json_reports_as_before(self):
         self.pipeline({"r1": self.QUOTES["r1"]["quote"]})

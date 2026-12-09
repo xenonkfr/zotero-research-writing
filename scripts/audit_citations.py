@@ -18,8 +18,10 @@ fetch   For each cited key, the full text of its PDF from Zotero's own full-text
         <key>.txt files from a folder instead.
 verify  Reads a JSON file of offered quotes and checks each quote against the cached
         source text. A row is "quote", null, or {"quote": "...", "uncovered": ["...", ...]}:
-        up to 3 verbatim pieces of the cited sentence the quote does not cover, kept only if
-        they really are in the sentence.
+        up to 3 pieces of the cited sentence the quote does not cover, each kept only if its
+        words (3 or more; LaTeX commands, cites and math ignored) are a run of whole words of
+        the sentence, and shown as the sentence's own words. The list form
+        [{"row": ..., "quote": ..., "uncovered": [...]}] is accepted too.
 report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
 clean   Deletes audits/.cache/.
 
@@ -732,33 +734,52 @@ def parse_reply(value):
     if isinstance(value, str):
         return value.strip() or None, [], True
     if isinstance(value, dict):
-        q = value.get("quote")
+        q, u = value.get("quote"), value.get("uncovered")
+        ok = "quote" in value and (q is None or isinstance(q, str)) and (u is None or isinstance(u, list))
         q = (q.strip() or None) if isinstance(q, str) else None
-        u = value.get("uncovered")
-        return q, (u if isinstance(u, list) else []), True
+        return q, (u if isinstance(u, list) else []), ok
     return None, [], False
 
 
-def check_uncovered(sentence, pieces):
-    """Keep the offered pieces that really are in the sentence: (kept, not in the sentence,
-    dropped for another reason: not text, too short, repeated or over the limit)."""
-    target = normalise(strip_tex(sentence))
+def _word_keys(text):
+    """(tokens, [(key, token index)]) for stripped text; a key ignores case, layout and the
+    punctuation around a word. Tokens that are only punctuation get no key."""
+    tokens, keys = text.split(), []
+    for i, w in enumerate(tokens):
+        k = re.sub(r"^\W+|\W+$", "", normalise(w))
+        if k:
+            keys.append((k, i))
+    return tokens, keys
+
+
+def check_uncovered(sentence, pieces, key=None):
+    """Keep the offered pieces that are whole words of the sentence. Returns (kept, not in
+    the sentence, dropped for another reason: not text, under 3 words, naming another
+    cited paper, repeated or over the limit). A kept piece is the sentence's own words for
+    the matched run (LaTeX stripped), never the text the agent sent."""
+    tokens, sent = _word_keys(strip_tex(sentence))
+    skeys = [k for k, _ in sent]
     kept, seen, not_in, other = [], set(), 0, 0
     for p in pieces:
         if not isinstance(p, str):
             other += 1
             continue
-        words = strip_tex(p)
-        n = normalise(words)
-        if len(words.split()) < MIN_PART_WORDS or not n:
+        if key is not None and any(m.group(1) != "nocite" and key not in [k.strip() for k in m.group(3).split(",")]
+                                   for m in TEX_CITE.finditer(p)):
+            other += 1  # a piece that cites another paper is about that paper
+            continue
+        pkeys = [k for k, _ in _word_keys(strip_tex(p))[1]]
+        if len(pkeys) < MIN_PART_WORDS:
             other += 1
-        elif n not in target:
+            continue
+        at = next((i for i in range(len(skeys) - len(pkeys) + 1) if skeys[i:i + len(pkeys)] == pkeys), None)
+        if at is None:
             not_in += 1
-        elif n in seen or len(kept) >= MAX_UNCOVERED:
+        elif tuple(pkeys) in seen or len(kept) >= MAX_UNCOVERED:
             other += 1
         else:
-            seen.add(n)
-            kept.append(" ".join(p.split())[:PIECE_CAP])
+            seen.add(tuple(pkeys))
+            kept.append(" ".join(tokens[sent[at][1]:sent[at + len(pkeys) - 1][1] + 1]))
     return kept, not_in, other
 
 
@@ -790,7 +811,7 @@ def check_quotes(rows, status, quotes, cache):
                 res["result"] = NOT_FOUND
                 res["note"] = "the offered quote is not in the source"
         if res["result"] == FOUND and pieces and r.get("sentence"):
-            kept, not_in, other = check_uncovered(r["sentence"], pieces)
+            kept, not_in, other = check_uncovered(r["sentence"], pieces, r.get("key"))
             if kept:
                 res["uncovered"] = kept
             if not_in:
@@ -832,7 +853,7 @@ def uncovered_lines(r, res, keys_of):
     """Report lines for the parts of a sentence that a found quote does not cover."""
     out = []
     if res.get("uncovered"):
-        pieces = "; ".join(f"\u201c{md(p)}\u201d" for p in res["uncovered"])
+        pieces = "; ".join(f"\u201c{md(p, PIECE_CAP)}\u201d" for p in res["uncovered"])
         out += ["", f"Not covered by this quote (the model's reading, not a full list): {pieces}."]
         others = sorted({k for k in keys_of.get(r["sid"], []) if k != r["key"]})
         if others:
@@ -842,7 +863,8 @@ def uncovered_lines(r, res, keys_of):
     if res.get("uncovered_not_in_sentence"):
         notes.append(f"{res['uncovered_not_in_sentence']} offered piece(s) were not in the sentence")
     if res.get("uncovered_dropped_other"):
-        notes.append(f"{res['uncovered_dropped_other']} offered piece(s) were dropped (too short, repeated or over {MAX_UNCOVERED})")
+        notes.append(f"{res['uncovered_dropped_other']} offered piece(s) were dropped (under {MIN_PART_WORDS} words, "
+                     f"about another cited paper, repeated or over {MAX_UNCOVERED})")
     if notes:
         out += ["", "Pieces: " + "; ".join(notes) + "."]
     return out
@@ -985,7 +1007,7 @@ def cmd_verify(args, root, cfg):
                                     else d.get("quote"))
                 for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
-        raise Stop('quotes file must be a JSON object {"<row id>": "quote" or null}')
+        raise Stop('quotes file must be a JSON object {"<row id>": "quote", null or {"quote": ..., "uncovered": [...]}}')
     known = {r["id"] for r in rows}
     data = {str(k): v for k, v in data.items()}
     unknown = sorted(k for k in data if k not in known)
@@ -995,7 +1017,8 @@ def cmd_verify(args, root, cfg):
         print(f"WARN  quote for unknown row {w} ignored")
     for r in rows:
         if not parse_reply(data.get(r["id"]))[2]:
-            print(f"WARN  reply for row {r['id']} is not a quote, null or object; treated as null")
+            print(f"WARN  reply for row {r['id']} is malformed (want a quote, null or {{\"quote\": ..., \"uncovered\": [...]}}); "
+                  "what could not be read was ignored")
     for r in rows:
         print(f"{r['id']}\t{r['key']}\t{results[r['id']]['result']}")
     counts = {}
