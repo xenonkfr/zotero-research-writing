@@ -1,0 +1,769 @@
+#!/usr/bin/env python3
+"""Citation audit for one section of a LaTeX paper.
+
+Run from inside a project with research.config.json. Standard library only.
+
+    audit_citations.py rows   [--section NAME] [--json]
+    audit_citations.py bib
+    audit_citations.py fetch  [--text-dir DIR]
+    audit_citations.py verify --in FILE
+    audit_citations.py report
+    audit_citations.py clean
+
+rows    One row per (cited sentence, key) in the audited section: file, line, sentence,
+        key and the location recorded in \\cite[loc]{key} or a % [@key, loc] comment.
+bib     Bib entries cited in those rows that lack required fields for their type.
+fetch   For each cited key, the full text of its PDF from Zotero's own full-text index
+        (Zotero desktop, localhost:23119), cached in audits/.cache/. --text-dir loads
+        <key>.txt files from a folder instead.
+verify  Reads a JSON file of offered quotes ({"<row id>": "quote" or null}) and checks
+        each quote against the cached source text.
+report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
+clean   Deletes audits/.cache/.
+
+The section comes from --section, else "audit": {"section": "..."} in
+research.config.json, else "Related Work". Nothing outside audits/ is written; audits/
+gets a .gitignore containing "*" so reports and cached text are not committed.
+
+Exit codes: 0 ran, 2 could not run.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import re
+import shutil
+import sys
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_citations import (  # noqa: E402  (also sets stdout to UTF-8)
+    CITE, CONFIG_NAME, TEX_CITE, TEX_INPUT, TEX_OPT, ConfigError, cite_keys, find_root,
+    load_config, split_comment,
+)
+
+DEFAULT_SECTION = "Related Work"
+ZOTERO = "http://localhost:23119/api"
+QUOTE_CAP = 300
+MIN_QUOTE_WORDS = 6
+WRAP = 160
+
+FOUND = "quote found"
+NOT_FOUND = "no supporting quote found"
+NO_TEXT = "no source text"
+
+SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}")
+HEADING = re.compile(r"\\(?:sub)+section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}|\\paragraph\*?\s*\{[^{}]*\}")
+MATH = re.compile(r"\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)", re.S)
+ABBREV = {"al", "e.g", "i.e", "fig", "figs", "eq", "eqs", "sec", "secs", "tab", "cf", "vs",
+          "resp", "approx", "no", "ref", "refs", "ch", "chap", "app", "et", "ca", "viz"}
+
+# Required fields per entry type. A tuple means any one of the names will do.
+REQUIRED = {
+    "article": ["author", "title", ("journal", "journaltitle"), ("year", "date")],
+    "book": [("author", "editor"), "title", "publisher", ("year", "date")],
+    "inbook": [("author", "editor"), "title", ("chapter", "pages"), "publisher", ("year", "date")],
+    "incollection": ["author", "title", "booktitle", "publisher", ("year", "date")],
+    "inproceedings": ["author", "title", "booktitle", ("year", "date")],
+    "conference": ["author", "title", "booktitle", ("year", "date")],
+    "proceedings": ["title", ("year", "date")],
+    "phdthesis": ["author", "title", ("school", "institution"), ("year", "date")],
+    "mastersthesis": ["author", "title", ("school", "institution"), ("year", "date")],
+    "thesis": ["author", "title", ("school", "institution"), ("year", "date")],
+    "techreport": ["author", "title", "institution", ("year", "date")],
+    "report": ["author", "title", "institution", ("year", "date")],
+    "manual": ["title"],
+    "unpublished": ["author", "title", "note"],
+    "online": [("author", "editor"), "title", ("year", "date"), "url"],
+    "misc": [],
+}
+MONTHS = {m: m.capitalize() for m in
+          ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")}
+
+
+class Stop(Exception):
+    """The command could not run; the message says why."""
+
+
+# ---------------------------------------------------------------- project and paths
+
+def project():
+    root = find_root(Path.cwd())
+    if root is None:
+        raise Stop(f"no {CONFIG_NAME} found here or above (run /research-init)")
+    try:
+        cfg = load_config(root)
+    except ConfigError as e:
+        raise Stop(str(e))
+    raw = json.loads((root / CONFIG_NAME).read_text(encoding="utf-8"))
+    audit = raw.get("audit") or {}
+    if not isinstance(audit, dict):
+        raise Stop(f'{CONFIG_NAME}: "audit" must be an object')
+    section = audit.get("section", DEFAULT_SECTION)
+    if not isinstance(section, str) or not section.strip():
+        raise Stop(f'{CONFIG_NAME}: "audit.section" must be a non-empty string')
+    cfg["audit_section"] = section
+    return root, cfg
+
+
+def audits_dir(root):
+    d = root / "audits"
+    d.mkdir(exist_ok=True)
+    ignore = d / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    return d
+
+
+def cache_dir(root):
+    d = audits_dir(root) / ".cache"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def key_file(key):
+    """Cache file name for a key; keys may hold characters Windows forbids in names."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16] + ".txt"
+
+
+def save_json(root, name, data):
+    (cache_dir(root) / name).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_json(root, name, step):
+    p = root / "audits" / ".cache" / name
+    if not p.is_file():
+        raise Stop(f"run `{step}` first ({p.relative_to(root).as_posix()} is missing)")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- tex scanner
+
+def tex_lines(root, path, seen, out, warns):
+    """Append (file, line, code, comment) for path in document order, expanding
+    \\input and \\include where they occur. Paths outside root are refused."""
+    real = path.resolve()
+    rel = real.relative_to(root.resolve()).as_posix()
+    if real in seen:
+        return
+    seen.add(real)
+    for n, line in enumerate(real.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
+        code, comment = split_comment(line.rstrip("\r"))
+        pos = 0
+        for m in TEX_INPUT.finditer(code):
+            k = m.start()
+            while k and code[k - 1] == "\\":
+                k -= 1
+            if (m.start() - k) % 2:
+                continue
+            out.append((rel, n, code[pos:m.start()], None))
+            pos = m.end()
+            name = m.group(1).strip()
+            name = name if Path(name).suffix else name + ".tex"
+            target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
+            if target is None:
+                warns.append(f"{rel}:{n}: \\input target not found: {m.group(1).strip()}")
+                continue
+            try:
+                target.resolve().relative_to(root.resolve())
+            except ValueError:
+                warns.append(f"{rel}:{n}: \\input outside the project refused: {m.group(1).strip()}")
+                continue
+            out.append((rel, n, "", None))  # a file boundary ends any sentence
+            tex_lines(root, target, seen, out, warns)
+            out.append((rel, n, "", None))
+        out.append((rel, n, code[pos:], comment))
+
+
+def norm_title(s):
+    s = re.sub(r"\\[a-zA-Z]+\*?|~", " ", s).replace("{", "").replace("}", "")
+    return " ".join(s.split()).casefold()
+
+
+def paragraphs(lines):
+    """Yield (section, [(file, line, code)], comments) for each paragraph. comments maps a
+    stream index to its comment text; a section command or a blank line ends a paragraph."""
+    section, buf, comments = None, [], {}
+
+    for i, (f, n, code, com) in enumerate(lines):
+        if com is not None:
+            comments[i] = com
+        m = SECTION.search(code)
+        if m:
+            if buf:
+                yield section, buf
+            buf = []
+            section = m.group(1)
+            code = code[:m.start()] + code[m.end():]
+        h = HEADING.search(code)
+        if h:  # subsections belong to their section but end the paragraph
+            if buf:
+                yield section, buf
+            buf = []
+            code = code[:h.start()] + code[h.end():]
+        if not code.strip() and com is None:
+            if buf:
+                yield section, buf
+            buf = []
+            continue
+        buf.append((i, f, n, code))
+    if buf:
+        yield section, buf
+
+
+def mask(text):
+    """Same length as text, with math and cite commands blanked so their dots never end a
+    sentence."""
+    out = list(text)
+    for rx in (MATH, TEX_CITE):
+        for m in rx.finditer(text):
+            for k in range(m.start(), m.end()):
+                out[k] = "x"
+    return "".join(out)
+
+
+def sentence_spans(text):
+    """[(start, end)] of the sentences in a paragraph's text."""
+    masked, spans, start = mask(text), [], 0
+    for m in re.finditer(r"[.?!]['\")}]*(?=\s|$)", masked):
+        end = m.end()
+        nxt = re.match(r"\s*(\S)", masked[end:])
+        if nxt and not (nxt.group(1).isupper() or nxt.group(1) in "\\(`'\"[" or nxt.group(1).isdigit()):
+            continue
+        if masked[m.start()] == ".":
+            word = re.search(r"([A-Za-z][A-Za-z.]*)$", masked[start:m.start()])
+            if word and word.group(1).casefold().rstrip(".") in ABBREV:
+                continue
+            if word and len(word.group(1)) == 1 and word.group(1).isupper():
+                continue  # an initial, as in "A. Smith"
+        spans.append((start, end))
+        start = end
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return spans
+
+
+def comment_loc_map(texts):
+    out = {}
+    for t in texts:
+        for c in CITE.finditer(t):
+            for k, loc in cite_keys(c.group(1)):
+                if loc and k not in out:
+                    out[k] = loc
+    return out
+
+
+def scan_rows(root, cfg, section):
+    if not cfg["tex"]:
+        raise Stop(f'no tex files configured: add "tex": ["main.tex"] to {CONFIG_NAME}')
+    lines, seen, warns = [], set(), []
+    for t in cfg["tex"]:
+        p = root / t
+        if not p.is_file():
+            raise Stop(f"tex file missing: {t}")
+        tex_lines(root, p, seen, lines, warns)
+
+    want = norm_title(section)
+    found_sections, rows, sid = [], [], 0
+    for sec, buf in paragraphs(lines):
+        if sec is not None and norm_title(sec) not in [norm_title(s) for s in found_sections]:
+            found_sections.append(sec)
+        if sec is None or norm_title(sec) != want:
+            continue
+        text, owners = "", []
+        for i, f, n, code in buf:
+            for _ in range(len(code) + 1):
+                owners.append((i, f, n))
+            text += code + "\n"
+        for a, b in sentence_spans(text):
+            sentence = " ".join(text[a:b].split())
+            cites = [m for m in TEX_CITE.finditer(text, a, b) if m.group(1) != "nocite"]
+            if not cites:
+                continue
+            sid += 1
+            for m in cites:
+                i0, f, n = owners[m.start()]
+                i1 = owners[m.end() - 1][0]
+                above, j = [], i0 - 1
+                while j >= 0 and not lines[j][2].strip() and lines[j][3] is not None:
+                    above.append(lines[j][3])
+                    j -= 1
+                locs = comment_loc_map(above + [lines[k][3] for k in range(i0, i1 + 1) if lines[k][3]])
+                keys = [k.strip() for k in m.group(3).split(",") if k.strip()]
+                opts = [o.strip() for o in TEX_OPT.findall(m.group(2))]
+                for key in keys:
+                    loc = opts[-1] if len(keys) == 1 and opts and opts[-1] else locs.get(key, "")
+                    rows.append({"id": f"r{len(rows) + 1}", "sid": f"s{sid}", "file": f, "line": n,
+                                 "section": sec, "sentence": sentence, "key": key, "location": loc})
+    if not any(norm_title(s) == want for s in found_sections):
+        names = ", ".join(f'"{s}"' for s in found_sections) or "none"
+        raise Stop(f'section "{section}" not found in the tex files (sections found: {names}). '
+                   f'Set "audit": {{"section": "..."}} in {CONFIG_NAME} or pass --section.')
+    return rows, warns
+
+
+# ---------------------------------------------------------------- bib parser
+
+def _value(s, i, strings):
+    """Parse a field value starting at s[i]; returns (text, index after it)."""
+    parts = []
+    while True:
+        while i < len(s) and s[i].isspace():
+            i += 1
+        if i >= len(s):
+            break
+        c = s[i]
+        if c == "{":
+            depth, j = 1, i + 1
+            while j < len(s) and depth:
+                depth += {"{": 1, "}": -1}.get(s[j], 0) if s[j - 1] != "\\" else 0
+                j += 1
+            parts.append(s[i + 1:j - 1])
+            i = j
+        elif c == '"':
+            depth, j = 0, i + 1
+            while j < len(s) and not (s[j] == '"' and depth == 0 and s[j - 1] != "\\"):
+                if s[j - 1] != "\\":
+                    depth += {"{": 1, "}": -1}.get(s[j], 0)
+                j += 1
+            parts.append(s[i + 1:j])
+            i = j + 1
+        else:
+            m = re.match(r"[^\s,#}\)]+", s[i:])
+            if not m:
+                break
+            tok = m.group(0)
+            parts.append(tok if tok.isdigit() else strings.get(tok.casefold(), ""))
+            i += m.end()
+        while i < len(s) and s[i].isspace():
+            i += 1
+        if i < len(s) and s[i] == "#":
+            i += 1
+            continue
+        break
+    return "".join(parts), i
+
+
+def _body(s, i, close):
+    """Index of the bracket closing the entry body that starts at s[i]."""
+    depth, j = 0, i
+    while j < len(s):
+        c = s[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            if depth == 0 and close == "}":
+                return j
+            depth -= 1
+        elif c == ")" and close == ")" and depth == 0:
+            return j
+        j += 1
+    return len(s)
+
+
+def parse_bib(text):
+    """{key: {"type": t, "fields": {name: value}}} for one bib file's text."""
+    strings, entries = dict(MONTHS), {}
+    for m in re.finditer(r"@\s*(\w+)\s*([{(])", text):
+        kind = m.group(1).casefold()
+        close = "}" if m.group(2) == "{" else ")"
+        end = _body(text, m.end(), close)
+        body = text[m.end():end]
+        if kind in ("comment", "preamble"):
+            continue
+        if kind == "string":
+            n = re.match(r"\s*([^\s=]+)\s*=", body)
+            if n:
+                strings[n.group(1).casefold()] = _value(body, n.end(), strings)[0]
+            continue
+        km = re.match(r"\s*([^,\s]+)\s*,", body)
+        if not km:
+            continue
+        fields, i = {}, km.end()
+        while True:
+            fm = re.compile(r"\s*([\w:.-]+)\s*=").match(body, i)
+            if not fm:
+                break
+            val, i = _value(body, fm.end(), strings)
+            fields[fm.group(1).casefold()] = " ".join(val.split())
+            while i < len(body) and body[i] in ", \t\r\n":
+                i += 1
+        entries.setdefault(km.group(1), {"type": kind, "fields": fields})
+    return entries
+
+
+def missing_fields(entry):
+    need = REQUIRED.get(entry["type"])
+    if need is None:
+        return []
+    f = entry["fields"]
+    out = []
+    for n in need:
+        names = n if isinstance(n, tuple) else (n,)
+        if not any(f.get(x, "").strip() for x in names):
+            out.append(" or ".join(names))
+    return out
+
+
+def load_bibs(root, cfg):
+    entries = {}
+    for b in cfg["bibs"]:
+        p = root / b
+        if p.is_file():
+            for k, v in parse_bib(p.read_text(encoding="utf-8", errors="replace")).items():
+                entries.setdefault(k, {**v, "file": b})
+    return entries
+
+
+# ---------------------------------------------------------------- Zotero full text
+
+def zget(path, params=None):
+    url = ZOTERO + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    req = urllib.request.Request(url, headers={"Zotero-API-Version": "3"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def zotero_items(keys):
+    """{citation key: library path prefix + item key} for the keys found, searching the
+    user library and then each group library."""
+    found = {}
+    libs = ["/users/0"]
+    try:
+        libs += [f"/groups/{g['id']}" for g in zget("/users/0/groups", {"format": "json"})]
+    except urllib.error.HTTPError:
+        pass
+    for lib in libs:
+        start = 0
+        while len(found) < len(keys):
+            batch = zget(f"{lib}/items/top", {"format": "json", "limit": 100, "start": start})
+            for it in batch:
+                d = it.get("data", {})
+                ck = d.get("citationKey") or ""
+                if not ck:
+                    m = re.search(r"^Citation Key:\s*(\S+)", d.get("extra") or "", re.M)
+                    ck = m.group(1) if m else ""
+                if ck in keys and ck not in found:
+                    found[ck] = (lib, d["key"])
+            if len(batch) < 100:
+                break
+            start += 100
+    return found
+
+
+def wrap(text):
+    """Short lines, so the reading agent's file reader shows every line whole."""
+    out = []
+    for para in text.split("\n"):
+        line = ""
+        for w in para.split():
+            if line and len(line) + 1 + len(w) > WRAP:
+                out.append(line)
+                line = w
+            else:
+                line = f"{line} {w}" if line else w
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def fetch_zotero(keys, cache):
+    status = {}
+    try:
+        items = zotero_items(set(keys))
+    except (urllib.error.URLError, OSError, ValueError):
+        return {k: {"status": "Zotero not running"} for k in keys}
+    for k in keys:
+        if k not in items:
+            status[k] = {"status": "no Zotero item"}
+            continue
+        lib, item = items[k]
+        pdfs = [c["data"]["key"] for c in zget(f"{lib}/items/{item}/children", {"format": "json"})
+                if c.get("data", {}).get("contentType") == "application/pdf"]
+        if not pdfs:
+            status[k] = {"status": "no PDF"}
+            continue
+        status[k] = {"status": "no full text"}
+        for att in pdfs:
+            try:
+                ft = zget(f"{lib}/items/{att}/fulltext")
+            except urllib.error.HTTPError:
+                continue
+            content = ft.get("content") or ""
+            if not content.strip():
+                continue
+            (cache / key_file(k)).write_text(wrap(content), encoding="utf-8")
+            ip, tp = ft.get("indexedPages"), ft.get("totalPages")
+            ic, tc = ft.get("indexedChars"), ft.get("totalChars")
+            truncated = bool((ip and tp and ip < tp) or (ic and tc and ic < tc))
+            status[k] = {"status": "ok", "file": key_file(k), "truncated": truncated,
+                         "pages": f"{ip} of {tp}" if tp else ""}
+            break
+    return status
+
+
+def fetch_dir(keys, folder, cache):
+    status = {}
+    for k in keys:
+        p = folder / f"{k}.txt"
+        if not p.is_file():
+            status[k] = {"status": "no text file"}
+            continue
+        (cache / key_file(k)).write_text(wrap(p.read_text(encoding="utf-8")), encoding="utf-8")
+        status[k] = {"status": "ok", "file": key_file(k), "truncated": False, "pages": ""}
+    return status
+
+
+# ---------------------------------------------------------------- quote check
+
+QUOTE_MARKS = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
+                             "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"', "\u2033": '"',
+                             "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
+                             "\u2212": "-", "\u00ad": None, "\u00a0": " "})
+
+
+def normalise(text):
+    """Text reduced so layout differences do not matter: compatibility forms (ligatures),
+    plain quote marks and dashes, line-end hyphenation joined, then all whitespace and
+    hyphens dropped and case folded."""
+    t = unicodedata.normalize("NFKC", text).translate(QUOTE_MARKS)
+    t = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", t)
+    return re.sub(r"[\s-]+", "", t).casefold()
+
+
+def quote_in(quote, source_norm):
+    parts = [p for p in re.split(r"\.\.\.|\u2026|\[\.\.\.\]", quote) if p.strip()]
+    pos = 0
+    for p in parts:
+        k = source_norm.find(normalise(p), pos)
+        if k < 0:
+            return False
+        pos = k + len(normalise(p))
+    return bool(parts)
+
+
+def check_quotes(rows, status, quotes, cache):
+    results, texts = {}, {}
+    for r in rows:
+        st = status.get(r["key"], {"status": "not fetched"})
+        q = quotes.get(r["id"])
+        q = q.strip() if isinstance(q, str) else None
+        res = {"quote": q or None, "note": ""}
+        if st["status"] != "ok":
+            res["result"] = f"{NO_TEXT} ({st['status']})"
+        elif not q:
+            res["result"] = NOT_FOUND
+        else:
+            if r["key"] not in texts:
+                texts[r["key"]] = normalise((cache / st["file"]).read_text(encoding="utf-8"))
+            if len(q.split()) < MIN_QUOTE_WORDS:
+                res["result"] = NOT_FOUND
+                res["note"] = f"the offered quote has fewer than {MIN_QUOTE_WORDS} words"
+            elif quote_in(q, texts[r["key"]]):
+                res["result"] = FOUND
+            elif st.get("truncated"):
+                res["result"] = f"{NO_TEXT} (truncated: Zotero indexed {st.get('pages') or 'part'} pages)"
+                res["note"] = "the offered quote is not in the indexed part"
+            else:
+                res["result"] = NOT_FOUND
+                res["note"] = "the offered quote is not in the source"
+        results[r["id"]] = res
+    return results
+
+
+# ---------------------------------------------------------------- report
+
+MD_SPECIAL = re.compile(r"([\\`*_\[\]()#|!<>])")
+
+
+def md(text, cap=None):
+    text = " ".join(str(text).split())
+    if cap and len(text) > cap:
+        text = text[:cap].rstrip() + "\u2026"
+    return MD_SPECIAL.sub(r"\\\1", text.replace("&", "&amp;"))
+
+
+def report_path(root, today):
+    d = audits_dir(root)
+    p = d / f"{today}.md"
+    n = 2
+    while p.exists():
+        p = d / f"{today}-{n}.md"
+        n += 1
+    return p
+
+
+def write_report(root, rows, meta, bib, results, today):
+    order = [NOT_FOUND, NO_TEXT, FOUND]
+    group = {g: [] for g in order}
+    for r in rows:
+        res = results.get(r["id"], {"result": NOT_FOUND, "quote": None, "note": "no quote was checked"})
+        g = next(g for g in order if res["result"].startswith(g))
+        group[g].append((r, res))
+    out = [f"# Citation audit, {today}", "",
+           f"Section: {md(meta['section'])}. Cited sentences: {meta['sentences']}. "
+           f"Rows: {len(rows)}. Papers: {meta['papers']}.", "",
+           "> **Read this first.** `quote found` means the source contains the quoted words. It does "
+           "not mean the source supports the sentence: read each quote against its sentence. The "
+           "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
+           "Quotes were proposed by a model and checked by a script against the PDF's indexed text.",
+           "", f"## Bib entries with missing fields ({len(bib)})", ""]
+    out += [f"- `{md(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in bib] or ["None."]
+    titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
+    for g in order:
+        out += ["", f"## {titles[g]} ({len(group[g])})", ""]
+        if not group[g]:
+            out.append("None.")
+        for r, res in group[g]:
+            loc = f", recorded location: {md(r['location'])}" if r["location"] else ", no recorded location"
+            out += [f"### {md(r['file'])}:{r['line']}, `{md(r['key'])}`{loc}", "",
+                    f"Sentence ({r['sid']}): {md(r['sentence'], 600)}", "",
+                    f"Result: {md(res['result'])}" + (f"; {md(res['note'])}." if res["note"] else ".")]
+            if res["quote"]:
+                label = "Quote" if g == FOUND else "Offered quote"
+                out += ["", f"> {label}: \u201c{md(res['quote'], QUOTE_CAP)}\u201d"]
+            out.append("")
+    p = report_path(root, today)
+    p.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+    return p, {g: len(v) for g, v in group.items()}
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_rows(args, root, cfg):
+    section = args.section or cfg["audit_section"]
+    rows, warns = scan_rows(root, cfg, section)
+    papers = sorted({r["key"] for r in rows})
+    meta = {"section": section, "sentences": len({r["sid"] for r in rows}), "papers": len(papers)}
+    save_json(root, "rows.json", {"meta": meta, "rows": rows})
+    for w in warns:
+        print("WARN  " + w)
+    if args.json:
+        print(json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1))
+        return
+    for r in rows:
+        print(f"{r['id']}\t{r['file']}:{r['line']}\t{r['key']}\t{r['location'] or '-'}\t{r['sentence']}")
+    print(f'COUNT section="{section}" sentences={meta["sentences"]} rows={len(rows)} papers={len(papers)}')
+
+
+def cmd_bib(args, root, cfg):
+    rows = load_json(root, "rows.json", "rows")["rows"]
+    entries = load_bibs(root, cfg)
+    problems = []
+    for key in sorted({r["key"] for r in rows}):
+        e = entries.get(key)
+        if e is None:
+            problems.append({"key": key, "type": "-", "file": "-", "problem": "not in any configured bib file"})
+            continue
+        miss = missing_fields(e)
+        if miss:
+            problems.append({"key": key, "type": "@" + e["type"], "file": e["file"],
+                             "problem": "missing " + ", ".join(miss)})
+    save_json(root, "bib.json", problems)
+    for p in problems:
+        print(f"BIB   {p['key']} ({p['type']}, {p['file']}): {p['problem']}")
+    print(f"COUNT bib_problems={len(problems)}")
+
+
+def cmd_fetch(args, root, cfg):
+    rows = load_json(root, "rows.json", "rows")["rows"]
+    keys = sorted({r["key"] for r in rows})
+    cache = cache_dir(root)
+    if args.text_dir:
+        folder = Path(args.text_dir)
+        folder = folder if folder.is_absolute() else Path.cwd() / folder
+        if not folder.is_dir():
+            raise Stop(f"--text-dir is not a folder: {args.text_dir}")
+        status = fetch_dir(keys, folder, cache)
+    else:
+        status = fetch_zotero(keys, cache)
+    save_json(root, "fetch.json", status)
+    for k in keys:
+        s = status[k]
+        extra = " (truncated: Zotero indexed " + s["pages"] + " pages)" if s.get("truncated") else ""
+        path = f"\taudits/.cache/{s['file']}" if s["status"] == "ok" else ""
+        print(f"TEXT  {k}\t{s['status']}{extra}{path}")
+    ok = sum(1 for s in status.values() if s["status"] == "ok")
+    print(f"COUNT papers={len(keys)} with_text={ok}")
+
+
+def cmd_verify(args, root, cfg):
+    rows = load_json(root, "rows.json", "rows")["rows"]
+    status = load_json(root, "fetch.json", "fetch")
+    p = Path(args.infile)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise Stop(f"cannot read quotes from {args.infile}: {e}")
+    if isinstance(data, list):
+        data = {d.get("row"): d.get("quote") for d in data if isinstance(d, dict)}
+    if not isinstance(data, dict):
+        raise Stop('quotes file must be a JSON object {"<row id>": "quote" or null}')
+    known = {r["id"] for r in rows}
+    unknown = sorted(k for k in data if k not in known)
+    results = check_quotes(rows, status, data, root / "audits" / ".cache")
+    save_json(root, "verify.json", results)
+    for w in unknown:
+        print(f"WARN  quote for unknown row {w} ignored")
+    for r in rows:
+        print(f"{r['id']}\t{r['key']}\t{results[r['id']]['result']}")
+    counts = {}
+    for res in results.values():
+        g = next((g for g in (NOT_FOUND, NO_TEXT, FOUND) if res["result"].startswith(g)), res["result"])
+        counts[g] = counts.get(g, 0) + 1
+    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NO_TEXT, FOUND)))
+
+
+def cmd_report(args, root, cfg):
+    data = load_json(root, "rows.json", "rows")
+    bib = load_json(root, "bib.json", "bib")
+    results = load_json(root, "verify.json", "verify")
+    today = args.date or datetime.date.today().isoformat()
+    p, counts = write_report(root, data["rows"], data["meta"], bib, results, today)
+    print(f"REPORT {p.relative_to(root).as_posix()}")
+    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={len(bib)}")
+
+
+def cmd_clean(args, root, cfg):
+    d = root / "audits" / ".cache"
+    if d.is_dir():
+        shutil.rmtree(d)
+    print("CLEAN audits/.cache removed")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="audit_citations.py", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("rows")
+    p.add_argument("--section")
+    p.add_argument("--json", action="store_true")
+    sub.add_parser("bib")
+    p = sub.add_parser("fetch")
+    p.add_argument("--text-dir")
+    p = sub.add_parser("verify")
+    p.add_argument("--in", dest="infile", required=True)
+    p = sub.add_parser("report")
+    p.add_argument("--date", help=argparse.SUPPRESS)
+    sub.add_parser("clean")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code else 0
+    try:
+        root, cfg = project()
+        {"rows": cmd_rows, "bib": cmd_bib, "fetch": cmd_fetch, "verify": cmd_verify,
+         "report": cmd_report, "clean": cmd_clean}[args.cmd](args, root, cfg)
+    except Stop as e:
+        print(f"STOP  {e}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

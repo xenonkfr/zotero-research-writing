@@ -1,0 +1,282 @@
+"""Tests for scripts/audit_citations.py. Run from the repo root: python -m unittest
+
+No network and no Zotero: source text comes from fetch --text-dir. All texts are synthetic.
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "scripts" / "audit_citations.py"
+FIX = HERE / "fixtures" / "audit_project"
+sys.path.insert(0, str(SCRIPT.parent))
+import audit_citations as ac  # noqa: E402
+
+
+def run(cwd, *args):
+    p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, cwd=cwd)
+    return p.returncode, p.stdout.decode("utf-8").replace("\r\n", "\n")
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def make(self, files, cfg=None):
+        cfg = {"docs": [], "bibs": ["refs.bib"], "tex": ["main.tex"], **(cfg or {})}
+        (self.tmp / "research.config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        files.setdefault("refs.bib", "")
+        for rel, text in files.items():
+            p = self.tmp / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+
+    def rows(self, *extra):
+        code, out = run(self.tmp, "rows", "--json", *extra)
+        self.assertEqual(code, 0, out)
+        return json.loads(out[out.index("{"):])["rows"]
+
+
+class Scanner(Project):
+    def test_section_across_input_in_document_order(self):
+        self.make({
+            "main.tex": "\\section{Intro}\nA \\cite{x}.\n\\section{Related Work}\nFirst \\cite{a}.\n"
+                        "\\input{more}\nLast \\cite{c}.\n\\section{Method}\nM \\cite{y}.\n",
+            "more.tex": "Middle \\cite{b}.\n",
+        })
+        rows = self.rows()
+        self.assertEqual([r["key"] for r in rows], ["a", "b", "c"])
+        self.assertEqual(rows[1]["file"], "more.tex")
+
+    def test_section_set_inside_input_carries_back(self):
+        self.make({"main.tex": "\\input{rw}\nAfter \\cite{b}.\n\\section{Next}\nN \\cite{z}.\n",
+                   "rw.tex": "\\section{Related Work}\nIn \\cite{a}.\n"})
+        self.assertEqual([r["key"] for r in self.rows()], ["a", "b"])
+
+    def test_starred_and_short_title_sections(self):
+        for head in ("\\section*{Related Work}", "\\section[RW]{Related Work}", "\\section{Related {W}ork}"):
+            with self.subTest(head=head):
+                self.make({"main.tex": head + "\nA \\cite{a}.\n"})
+                self.assertEqual([r["key"] for r in self.rows()], ["a"])
+
+    def test_section_from_flag_and_config(self):
+        self.make({"main.tex": "\\section{Background}\nA \\cite{a}.\n"}, {"audit": {"section": "background"}})
+        self.assertEqual(len(self.rows()), 1)
+        self.make({"main.tex": "\\section{Background}\nA \\cite{a}.\n"})
+        self.assertEqual(len(self.rows("--section", "Background")), 1)
+
+    def test_sentence_splitting(self):
+        self.make({"main.tex": "\\section{Related Work}\n"
+                   "Smith et al.\\ show it \\cite{a}. See Fig.~2 and e.g. Eq. 3 with $a.b$ values \\cite{b}.\n"
+                   "A. Smith found more \\cite{c}! Then \\cite[Sec. 2]{d} said so.\n\nNew paragraph \\cite{e}\n"})
+        rows = self.rows()
+        sent = {r["key"]: r["sentence"] for r in rows}
+        self.assertEqual(sent["a"], "Smith et al.\\ show it \\cite{a}.")
+        self.assertTrue(sent["b"].startswith("See Fig.~2") and sent["b"].endswith("\\cite{b}."))
+        self.assertEqual(sent["c"], "A. Smith found more \\cite{c}!")
+        self.assertEqual(sent["d"], "Then \\cite[Sec. 2]{d} said so.")
+        self.assertEqual(sent["e"], "New paragraph \\cite{e}")
+
+    def test_subsection_ends_paragraph_and_stays_in_section(self):
+        self.make({"main.tex": "\\section{Related Work}\nA \\cite{a}\n\\subsection{More}\nB \\cite{b}.\n"})
+        rows = self.rows()
+        self.assertEqual([r["sentence"] for r in rows], ["A \\cite{a}", "B \\cite{b}."])
+
+    def test_multi_key_cite_and_locations(self):
+        self.make({"main.tex": "\\section{Related Work}\n% [@a, §3]\nOne \\cite{a}.\n"
+                   "Two \\cite{b,c}. % [@b, Table 2] [@c, p. 4]\nThree \\cite[Sec. 5]{d}.\nFour \\nocite{e}.\n"})
+        rows = self.rows()
+        self.assertEqual([(r["key"], r["location"]) for r in rows],
+                         [("a", "§3"), ("b", "Table 2"), ("c", "p. 4"), ("d", "Sec. 5")])
+        self.assertEqual(rows[1]["sid"], rows[2]["sid"])
+        self.assertNotEqual(rows[0]["sid"], rows[1]["sid"])
+        self.assertEqual(rows[1]["line"], 4)
+
+    def test_input_outside_root_refused(self):
+        outside = self.tmp / "outside.tex"
+        outside.write_text("Secret \\cite{z}.\n", encoding="utf-8")
+        (self.tmp / "proj").mkdir()
+        self.tmp, base = self.tmp / "proj", self.tmp
+        self.make({"main.tex": "\\section{Related Work}\nA \\cite{a}.\n\\input{../outside}\n"})
+        code, out = run(self.tmp, "rows")
+        self.assertEqual(code, 0)
+        self.assertIn("outside the project refused", out)
+        self.assertNotIn("\tz\t", out)
+        self.tmp = base
+
+    def test_stops(self):
+        self.make({"main.tex": "\\section{Intro}\nA \\cite{a}.\n"})
+        code, out = run(self.tmp, "rows")
+        self.assertEqual(code, 2)
+        self.assertIn('section "Related Work" not found', out)
+        self.assertIn('"Intro"', out)
+        self.make({}, {"tex": []})
+        code, out = run(self.tmp, "rows")
+        self.assertEqual((code, "no tex files configured" in out), (2, True))
+        code, out = run(self.tmp, "bogus")
+        self.assertEqual(code, 2)
+        code, out = run(self.tmp, "verify")  # --in is required
+        self.assertEqual(code, 2)
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, ignore_errors=True)
+        code, out = run(empty, "rows")
+        self.assertEqual(code, 2)
+        self.assertIn("no research.config.json", out)
+
+    def test_no_output_line_starts_with_fail(self):
+        self.make({"main.tex": "\\section{Intro}\nA.\n"})
+        for args in (["rows"], ["bib"], ["fetch"], ["verify", "--in", "x"], ["report"], ["clean"]):
+            _, out = run(self.tmp, *args)
+            self.assertFalse(any(line.startswith("FAIL") for line in out.splitlines()), (args, out))
+
+
+class Bib(unittest.TestCase):
+    def test_parser(self):
+        e = ac.parse_bib(
+            '@string{jml = "Journal of " # "ML"}\n'
+            "@Article{a, author={Smith, {A}nn}, title = \"T {x}\", journal = jml # { Letters}, year=2020, month=jan,}\n"
+            "@comment{ignored, title={x}}\n"
+            "@misc(b, title={Has \\} brace}, note={n})\n"
+            "@article{a, title={duplicate, first wins}}\n")
+        self.assertEqual(set(e), {"a", "b"})
+        f = e["a"]["fields"]
+        self.assertEqual(e["a"]["type"], "article")
+        self.assertEqual(f["author"], "Smith, {A}nn")
+        self.assertEqual(f["title"], "T {x}")
+        self.assertEqual(f["journal"], "Journal of ML Letters")
+        self.assertEqual((f["year"], f["month"]), ("2020", "Jan"))
+        self.assertEqual(e["b"]["fields"]["title"], "Has \\} brace")
+
+    def test_required_fields_and_aliases(self):
+        def miss(kind, **fields):
+            return ac.missing_fields({"type": kind, "fields": fields})
+        self.assertEqual(miss("article", author="A", title="T", journal="J", year="1"), [])
+        self.assertEqual(miss("article", author="A", title="T", journaltitle="J", date="2020-01"), [])
+        self.assertEqual(miss("article", title="T", journal=" "), ["author", "journal or journaltitle", "year or date"])
+        self.assertEqual(miss("book", editor="E", title="T", publisher="P", year="1"), [])
+        self.assertEqual(miss("inproceedings", author="A", title="T", year="1"), ["booktitle"])
+        self.assertEqual(miss("misc"), [])
+        self.assertEqual(miss("unknowntype"), [])
+
+
+class Quotes(unittest.TestCase):
+    def test_normalisation(self):
+        src = ac.normalise("The e\ufb03cient gat-\ning “halves” the cost \u2014 for all\u00a0sizes.")
+        for q in ("the efficient gating \"halves\" the cost - for all sizes",
+                  "THE EFFICIENT GATING \u201chalves\u201d THE COST",
+                  "efficient gat-ing"):
+            self.assertIn(ac.normalise(q), src, q)
+        self.assertTrue(ac.quote_in("The efficient gating ... for all sizes.", src))
+        self.assertFalse(ac.quote_in("for all sizes ... The efficient gating", src))
+        self.assertFalse(ac.quote_in("the efficient routing halves the cost", src))
+
+    def test_hash_filenames_are_windows_safe(self):
+        names = {ac.key_file(k) for k in ("CON", "a:b", "x/y", "nul", "über")}
+        self.assertEqual(len(names), 5)
+        for n in names:
+            self.assertRegex(n, r"^[0-9a-f]{16}\.txt$")
+
+    def test_wrap_keeps_words(self):
+        text = " ".join(["word"] * 200)
+        wrapped = ac.wrap(text)
+        self.assertTrue(all(len(line) <= ac.WRAP for line in wrapped.splitlines()))
+        self.assertEqual(wrapped.split(), text.split())
+
+
+class EndToEnd(Project):
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
+
+    def pipeline(self, quotes):
+        for args in (["rows"], ["bib"], ["fetch", "--text-dir", "texts"]):
+            code, out = run(self.tmp, *args)
+            self.assertEqual(code, 0, out)
+        (self.tmp / "q.json").write_text(json.dumps(quotes, ensure_ascii=False), encoding="utf-8")
+        code, out = run(self.tmp, "verify", "--in", "q.json")
+        self.assertEqual(code, 0, out)
+        code, rep = run(self.tmp, "report", "--date", "2026-01-02")
+        self.assertEqual(code, 0, rep)
+        return out, rep
+
+    def test_full_run(self):
+        out, rep = self.pipeline({
+            "r1": "sparse gating halves the routing cost of large models",
+            "r2": "Dense attention remains the default choice in prior systems",
+            "r3": "an invented quote about attention that is nowhere",
+            "r4": "improves recall on every benchmark",
+            "r5": "this sentence is not in the soil chemistry text",
+            "r99": "unknown row",
+        })
+        self.assertIn("WARN  quote for unknown row r99 ignored", out)
+        self.assertIn("REPORT audits/2026-01-02.md", rep)
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        self.assertIn("does not mean the source supports the sentence", text)
+        self.assertIn("does not detect selective citing", text)
+        heads = re.findall(r"^## (.+)$", text, re.M)
+        self.assertEqual(heads, ["Bib entries with missing fields (2)", "No supporting quote found (2)",
+                                 "No source text (1)", "Quote found (2)"])
+        top = text.split("## No source text")[0]
+        self.assertIn("`epsilon2018`", top)
+        self.assertIn("the offered quote is not in the source", top)
+        self.assertIn("fewer than 6 words", top)  # r4's quote is 5 words
+        self.assertIn("no text file", text)
+        self.assertIn("missing booktitle", text)
+        self.assertEqual((self.tmp / "audits" / ".gitignore").read_text(encoding="utf-8"), "*\n")
+        # a second report on the same day does not overwrite the first
+        code, rep = run(self.tmp, "report", "--date", "2026-01-02")
+        self.assertIn("REPORT audits/2026-01-02-2.md", rep)
+        code, out = run(self.tmp, "clean")
+        self.assertFalse((self.tmp / "audits" / ".cache").exists())
+        self.assertTrue((self.tmp / "audits" / "2026-01-02.md").exists())
+
+    def test_non_ascii_quote_and_bom(self):
+        (self.tmp / "texts" / "delta2022.txt").write_text(
+            "Die Abrufung verbessert den Recall in Zürich um 12\u2009% laut „unseren“ Messungen deutlich.",
+            encoding="utf-8")
+        q = {"r4": "verbessert den Recall in Zürich um 12 % laut \"unseren\" Messungen"}
+        (self.tmp / "q.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(q, ensure_ascii=False).encode("utf-8"))
+        for args in (["rows"], ["bib"], ["fetch", "--text-dir", "texts"]):
+            run(self.tmp, *args)
+        code, out = run(self.tmp, "verify", "--in", "q.json")
+        self.assertEqual(code, 0, out)
+        self.assertIn("r4\tdelta2022\tquote found", out)
+
+    def test_report_caps_and_escapes_quotes(self):
+        long = "Dense attention remains the default choice in prior systems because it is simple"
+        (self.tmp / "texts" / "beta2021.txt").write_text((long + " <b>x</b> | # " ) * 30, encoding="utf-8")
+        _, _ = self.pipeline({"r2": (long + " <b>x</b> | # ") * 10})
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        line = next(l for l in text.splitlines() if l.startswith("> Quote:"))
+        self.assertLess(len(line), ac.QUOTE_CAP + 120)
+        self.assertIn("\u2026", line)
+        self.assertNotIn("<b>", line)
+        self.assertIn("\\<b\\>", line)
+
+    def test_missing_steps_stop(self):
+        code, out = run(self.tmp, "report")
+        self.assertEqual(code, 2)
+        self.assertIn("run `rows` first", out)
+        run(self.tmp, "rows")
+        code, out = run(self.tmp, "verify", "--in", "nofile.json")
+        self.assertEqual(code, 2)
+        self.assertIn("run `fetch` first", out)
+
+    def test_writes_stay_under_audits(self):
+        before = {p for p in self.tmp.rglob("*")}
+        self.pipeline({})
+        new = {p for p in self.tmp.rglob("*")} - before
+        self.assertTrue(new)
+        for p in new:
+            if p.name != "q.json":
+                self.assertEqual(p.relative_to(self.tmp).parts[0], "audits", p)
+
+
+if __name__ == "__main__":
+    unittest.main()

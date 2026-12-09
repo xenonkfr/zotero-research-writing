@@ -119,6 +119,7 @@ It shows the old and new name and key, waits for your yes, edits only the `zoter
 | Paper source | `main.tex` and what it `\input`s | `tex` | `/draft-section`, `/revise`, `/format-check`, you | the checker, `/mock-review` |
 | Figures and their scripts | `figures/<figure_id>.*` | fixed | `/figure` | `/draft-section` |
 | Reviews | `reviews/YYYY-MM-DD.md` | fixed | `/mock-review` | `/revise` |
+| Citation audits | `audits/YYYY-MM-DD.md`, cached text in `audits/.cache/` (ignored by git) | `audit.section` | `/audit-citations` | you, `/revise` |
 | Revision log | `worklog.md` | fixed | `/revise` | `/revise` |
 | Gap checks | `checks/YYYY-MM-DD-<topic>.md` | fixed | `/find-gap` | `/ingest-check`, `/add-papers` |
 | Bib entries | `bib/*.bib`, `references.bib` | `bibs` | `/add-papers` | the checker, every writing command |
@@ -194,6 +195,7 @@ Then:
 /figure fig_accuracy                   # 3
 /draft-section "Related Work"          # 4
 /mock-review                           # 5
+/audit-citations                       # 5a
 /revise reviews/<date>.md              # 6
 /format-check                          # 7
 ```
@@ -203,6 +205,7 @@ Then:
 3. **`/figure <figure_id>`** writes `figures/<id>.py`, renders the figure, checks it against the data, and offers to insert it. Its data must be the results file or a file under `sources.data`.
 4. **`/draft-section <name>`** writes one section, inside that section only. It cites only keys in the bib, writes a `% [@key, location]` comment beside each `\cite`, and copies numbers only from the results file. Repeat per section.
 5. **`/mock-review`** writes a critical review to `reviews/<date>.md`. It cannot edit the paper.
+   - **`/audit-citations`** (optional, any time after drafting) checks the cites in one section against the cited PDFs. It lists the cited sentences, asks before reading (one agent per cited paper, so it uses tokens), has each agent propose a quote, checks every quote against the PDF text with a script, and writes `audits/<date>.md`: cites with no supporting quote first, then papers with no text (`Zotero not running`, `no Zotero item`, `no PDF`, `no full text`, `truncated`), then quotes found, plus bib entries with missing fields. A found quote is not proof of support: read it against the sentence. It does not detect a source that qualifies the quote elsewhere. Fix what it finds by hand or with `/revise`, then run it again; nothing is kept between runs. Set the section with `"audit": {"section": "Background"}` in `research.config.json` or `/audit-citations --section Background`.
 6. **`/revise reviews/<date>.md`** answers one review with targeted edits, shows the diff, and logs every change in `worklog.md`. Requests it cannot meet (an experiment you did not run) go in `decisions.md`, not into the paper.
 7. **`/format-check`** compiles, checks the log, the page limit and anonymity, and fixes layout only.
 
