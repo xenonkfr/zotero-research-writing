@@ -16,3 +16,12 @@ The six writing commands, `/audit-citations` and `/ingest-check` are user-only, 
 ```
 claude plugin eval . --scaffold --case audit-citations-runs --ablation none --allow-tools "Bash(python *)" Write --max-cost-usd 1
 ```
+
+`audit-citations-partial` runs the same command on 16 synthetic sentences about 8 invented papers. Eight sentences make one claim their paper does not back (two of them absence claims such as "give no wall-clock training times"); eight controls are backed in full by one passage, some with framing words or the author's own comment. The agent should name the unbacked part on the planted rows and nothing on the controls. `gold.json` says which is which; it sits in the case folder, which the agent cannot see. The case needs the same sandbox and grants as `audit-citations-runs`. Its grader checks only the counts; for the real pass marks, score each run's `verify.json` with `score.py`:
+
+```
+claude plugin eval . --scaffold --case audit-citations-partial --ablation none --allow-tools "Bash(python *)" Write --max-cost-usd 3
+python evals/audit-citations-partial/score.py <run1>/audits/.cache/verify.json <run2>/... <run3>/...
+```
+
+Pass marks, fixed before the first run and pooled over 3 runs: at least 18 of 24 planted rows flagged with a piece that shares three consecutive words with the gold part, and at most 3 of 24 controls flagged. On Windows, where the runner cannot grant a shell, the same project can be run in a headless session: scaffold it with `bash fixture.sh` in an empty folder, then `claude -p "/zotero-research:audit-citations --text-dir texts ..." --plugin-dir <plugin root>` there.
