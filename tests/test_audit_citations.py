@@ -738,6 +738,9 @@ class Fingerprint(Project):
         # a reused name: the report written last wins, whatever its file name
         self.write("2026-01-01.md", "Related Work", "ffffffffffff", written="2026-03-01T00:00:00.000000Z")
         self.assertEqual(ac.latest_report(self.tmp, "Related Work")[1], "ffffffffffff")
+        # a write time in the future does not pin the comparison
+        self.write("2026-01-05.md", "Related Work", "999999999999", written="9999-12-31T00:00:00.000000Z")
+        self.assertEqual(ac.latest_report(self.tmp, "Related Work")[1], "ffffffffffff")
 
     def test_odd_section_names_round_trip(self):
         for name in ['Results --> "and" notes', "Related Work & More_(x)", "Kapitel ü"]:

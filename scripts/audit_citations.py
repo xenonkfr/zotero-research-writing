@@ -841,7 +841,7 @@ def code(text):
 
 REPORT_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md")
 AUDIT_LINE = re.compile(r'^<!-- audit section=("(?:[^"\\\n]|\\.)*") fingerprint=([0-9a-f]{12})'
-                        r'(?: written=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z))? -->$', re.M)
+                        r'(?: written=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z))? -->$', re.M)
 
 
 def fingerprint(rows, entries):
@@ -869,11 +869,13 @@ def audit_line(section, fp, written):
 
 def latest_report(root, section):
     """(path, fingerprint) of the newest report for this section that has a fingerprint, or None.
-    Reads only; newest means the latest date, then the highest -N suffix."""
+    Reads only. Newest means the latest write time recorded in the report (a time in the future
+    does not count), then the latest date in the file name, then the highest -N suffix."""
     d = root / "audits"
     if not d.is_dir():
         return None
     want, best = norm_title(section), None
+    soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     for p in d.iterdir():
         m = REPORT_NAME.fullmatch(p.name)
         if not m or p.is_symlink() or not p.is_file():
@@ -892,7 +894,8 @@ def latest_report(root, section):
             continue
         if not isinstance(sec, str) or norm_title(sec) != want:
             continue
-        rank = (a.group(3) or "", m.group(1), int(m.group(2) or 1))  # the write time first: names can be reused
+        written = a.group(3) if a.group(3) and a.group(3) <= soon else ""
+        rank = (written, m.group(1), int(m.group(2) or 1))  # the write time first: names can be reused
         if best is None or rank > best[0]:
             best = (rank, p, a.group(2))
     return (best[1], best[2]) if best else None
