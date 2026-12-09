@@ -874,10 +874,11 @@ def latest_report(root, section):
     want, best = norm_title(section), None
     for p in d.iterdir():
         m = REPORT_NAME.fullmatch(p.name)
-        if not m or not p.is_file():
+        if not m or p.is_symlink() or not p.is_file():
             continue
         try:
-            head = p.read_text(encoding="utf-8", errors="replace")[:4000]
+            with p.open(encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4000)
         except OSError:
             continue
         a = AUDIT_LINE.search(head)
