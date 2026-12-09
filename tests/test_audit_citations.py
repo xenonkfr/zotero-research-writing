@@ -455,5 +455,69 @@ class LibraryOrder(unittest.TestCase):
         self.assertFalse([h for h in ac.NO_PROXY.handlers if getattr(h, "proxies", None)])
 
 
+class CollectionScope(unittest.TestCase):
+    """With zotero.collection_key, only that collection (and its subcollections) is searched."""
+
+    def setUp(self):
+        orig = ac.zget
+        self.addCleanup(setattr, ac, "zget", orig)
+        ac.zget = self.fake
+        self.where = "/users/0"
+
+    def fake(self, path, params=None):
+        import urllib.error
+        lib = self.where
+        if path == "/users/0/groups":
+            return [{"id": 77}]
+        if path in (f"{lib}/collections/COLL0001", f"{lib}/collections/SUBC0001"):
+            return {"key": path[-8:]}
+        if path.endswith("/collections/COLL0001") or path.endswith("/collections/NOPE0001"):
+            raise urllib.error.HTTPError(path, 404, "Not found", {}, None)
+        if path == f"{lib}/collections/COLL0001/collections":
+            return [{"data": {"key": "SUBC0001"}}]
+        if path == f"{lib}/collections/SUBC0001/collections":
+            return []
+        if path == f"{lib}/collections/COLL0001/items/top":
+            return [{"data": {"key": "IN01", "citationKey": "inside2020"}}]
+        if path == f"{lib}/collections/SUBC0001/items/top":
+            return [{"data": {"key": "IN02", "DOI": "10.5/sub"}}]
+        if path.endswith("/items/top"):
+            return [{"data": {"key": "OUT1", "citationKey": "outside2020"}}]
+        raise AssertionError(path)
+
+    def test_only_the_collection_is_searched(self):
+        bib = {"subdoi": {"fields": {"doi": "10.5/sub"}}}
+        found = ac.zotero_items(["inside2020", "outside2020", "subdoi"], bib, "COLL0001")
+        self.assertEqual(found["inside2020"], ("/users/0", "IN01", "key"))
+        self.assertEqual(found["subdoi"], ("/users/0", "IN02", "doi"))
+        self.assertNotIn("outside2020", found)
+
+    def test_missing_item_gets_collection_status(self):
+        st = ac.fetch_zotero(["outside2020"], {}, Path("."), "COLL0001")
+        self.assertEqual(st["outside2020"]["status"], ac.NOT_IN_COLLECTION)
+
+    def test_unknown_collection_stops(self):
+        with self.assertRaises(ac.Stop):
+            ac.zotero_items(["x"], {}, "NOPE0001")
+
+    def test_collection_in_a_group_library(self):
+        self.where = "/groups/77"
+        found = ac.zotero_items(["inside2020"], {}, "COLL0001")
+        self.assertEqual(found["inside2020"], ("/groups/77", "IN01", "key"))
+
+    def test_config_reads_collection_key(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for key, want in (("COLL0001", "COLL0001"), ("", ""), ("../x", "")):
+            (tmp / "research.config.json").write_text(json.dumps({"docs": [], "zotero": {"collection_key": key}}), encoding="utf-8")
+            cwd = Path.cwd()
+            try:
+                import os
+                os.chdir(tmp)
+                self.assertEqual(ac.project()[1]["zotero_collection"], want)
+            finally:
+                os.chdir(cwd)
+
+
 if __name__ == "__main__":
     unittest.main()

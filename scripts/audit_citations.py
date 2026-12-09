@@ -113,6 +113,9 @@ def project():
     if not isinstance(section, str) or not section.strip():
         raise Stop(f'{CONFIG_NAME}: "audit.section" must be a non-empty string')
     cfg["audit_section"] = section
+    z = raw.get("zotero") or {}
+    key = z.get("collection_key", "") if isinstance(z, dict) else ""
+    cfg["zotero_collection"] = key.strip() if isinstance(key, str) and re.fullmatch(r"\s*[A-Z0-9]{8}\s*", key) else ""
     return root, cfg
 
 
@@ -489,60 +492,108 @@ def year_of(text):
     return m.group(1) if m else ""
 
 
-def zotero_items(keys, bib):
-    """{cite key: (library path, item key, how matched)} for the keys found. Your own
-    library is searched before any group library; within a library an item matches by its
-    citation key, else by the bib entry's DOI, arXiv id or title (a title needs at least
-    four words, and the years must agree when both are known)."""
+NOT_IN_COLLECTION = "not in the project's Zotero collection"
+
+
+def libraries():
     libs = ["/users/0"]
     try:
         libs += [f"/groups/{g['id']}" for g in zget("/users/0/groups", {"format": "json"})]
     except urllib.error.HTTPError:
         pass
+    return libs
+
+
+def pages(path):
+    """Every item from a paged listing such as /users/0/items/top."""
+    start = 0
+    while True:
+        batch = zget(path, {"format": "json", "limit": 100, "start": start})
+        yield from batch
+        if len(batch) < 100:
+            return
+        start += 100
+
+
+def collection_sources(collection):
+    """(library, [item listing paths]) for the collection and its subcollections, or None."""
+    for lib in libraries():
+        try:
+            zget(f"{lib}/collections/{collection}", {"format": "json"})
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue
+            raise
+        todo, seen = [collection], []
+        while todo:
+            c = todo.pop()
+            seen.append(c)
+            todo += [x["data"]["key"] for x in pages(f"{lib}/collections/{c}/collections")
+                     if isinstance(x.get("data"), dict) and x["data"].get("key") not in seen]
+        return lib, [f"{lib}/collections/{c}/items/top" for c in seen]
+    return None
+
+
+def match_in(listings, keys, bib):
+    """{cite key: (item key, how matched)} among the items of the listings. An item matches by
+    its citation key, else by the bib entry's DOI, arXiv id or title (a title needs at least
+    four words, and the years must agree when both are known)."""
+    index = {"key": {}, "doi": {}, "arxiv": {}, "title": {}}
+    for path in listings:
+        for it in pages(path):
+            d = it.get("data") if isinstance(it, dict) else None
+            if not isinstance(d, dict) or not d.get("key"):
+                continue
+            ck = d.get("citationKey") or ""
+            if not ck:
+                m = re.search(r"^Citation Key:\s*(\S+)", d.get("extra") or "", re.M)
+                ck = m.group(1) if m else ""
+            doi, arxiv, title = ids_of_item(d)
+            for kind, v in (("key", ck), ("doi", doi), ("arxiv", arxiv), ("title", title)):
+                if v:
+                    index[kind].setdefault(v, (d["key"], year_of(d.get("date"))))
     found = {}
-    for lib in libs:
+    for k in keys:
+        entry = bib.get(k)
+        doi, arxiv, title = ids_of_bib(entry)
+        if len(title.split()) < MIN_TITLE_WORDS:
+            title = ""
+        f = (entry or {}).get("fields", {})
+        bib_year = year_of(f.get("year") or f.get("date"))
+        for kind, v in (("key", k), ("doi", doi), ("arxiv", arxiv), ("title", title)):
+            if not v or v not in index[kind]:
+                continue
+            item, item_year = index[kind][v]
+            if kind == "title" and bib_year and item_year and bib_year != item_year:
+                continue
+            found[k] = (item, kind)
+            break
+    return found
+
+
+def zotero_items(keys, bib, collection=""):
+    """{cite key: (library path, item key, how matched)}. With a collection key, only that
+    collection and its subcollections are searched. Without one, your own library is
+    searched first, then each group library."""
+    if collection:
+        src = collection_sources(collection)
+        if src is None:
+            raise Stop(f'the project\'s Zotero collection "{collection}" was not found in Zotero '
+                       "(check zotero.collection_key, or run /research-init bind)")
+        lib, listings = src
+        return {k: (lib, item, how) for k, (item, how) in match_in(listings, keys, bib).items()}
+    found = {}
+    for lib in libraries():
         todo = [k for k in keys if k not in found]
         if not todo:
             break
-        index = {"key": {}, "doi": {}, "arxiv": {}, "title": {}}
-        start = 0
-        while True:
-            try:
-                batch = zget(f"{lib}/items/top", {"format": "json", "limit": 100, "start": start})
-            except urllib.error.HTTPError:
-                if lib == libs[0]:
-                    raise
-                batch = []  # one unreadable group library does not stop the rest
-            for it in batch:
-                d = it.get("data") if isinstance(it, dict) else None
-                if not isinstance(d, dict) or not d.get("key"):
-                    continue
-                ck = d.get("citationKey") or ""
-                if not ck:
-                    m = re.search(r"^Citation Key:\s*(\S+)", d.get("extra") or "", re.M)
-                    ck = m.group(1) if m else ""
-                doi, arxiv, title = ids_of_item(d)
-                for kind, v in (("key", ck), ("doi", doi), ("arxiv", arxiv), ("title", title)):
-                    if v:
-                        index[kind].setdefault(v, (d["key"], year_of(d.get("date"))))
-            if len(batch) < 100:
-                break
-            start += 100
-        for k in todo:
-            entry = bib.get(k)
-            doi, arxiv, title = ids_of_bib(entry)
-            if len(title.split()) < MIN_TITLE_WORDS:
-                title = ""
-            for kind, v in (("key", k), ("doi", doi), ("arxiv", arxiv), ("title", title)):
-                if not v or v not in index[kind]:
-                    continue
-                item, item_year = index[kind][v]
-                f = (entry or {}).get("fields", {})
-                bib_year = year_of(f.get("year") or f.get("date"))
-                if kind == "title" and bib_year and item_year and bib_year != item_year:
-                    continue
-                found[k] = (lib, item, kind)
-                break
+        try:
+            hits = match_in([f"{lib}/items/top"], todo, bib)
+        except urllib.error.HTTPError:
+            if lib == "/users/0":
+                raise
+            continue  # one unreadable group library does not stop the rest
+        found.update({k: (lib, item, how) for k, (item, how) in hits.items()})
     return found
 
 
@@ -568,15 +619,15 @@ def zotero_error(e):
     return "Zotero not running"
 
 
-def fetch_zotero(keys, bib, cache):
+def fetch_zotero(keys, bib, cache, collection=""):
     status = {}
     try:
-        items = zotero_items(keys, bib)
+        items = zotero_items(keys, bib, collection)
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return {k: {"status": zotero_error(e)} for k in keys}
     for k in keys:
         if k not in items:
-            status[k] = {"status": "no Zotero item"}
+            status[k] = {"status": NOT_IN_COLLECTION if collection else "no Zotero item"}
             continue
         try:
             status[k] = fetch_one(k, items[k], cache)
@@ -814,7 +865,11 @@ def cmd_fetch(args, root, cfg):
             raise Stop(f"--text-dir is not a folder: {args.text_dir}")
         status = fetch_dir(keys, folder, cache)
     else:
-        status = fetch_zotero(keys, load_bibs(root, cfg), cache)
+        collection = cfg["zotero_collection"]
+        if not collection:
+            print("WARN  no zotero.collection_key in research.config.json: searching your whole Zotero "
+                  "library and group libraries (run /research-init bind to tie the project to a collection)")
+        status = fetch_zotero(keys, load_bibs(root, cfg), cache, collection)
     save_json(root, "fetch.json", status)
     for k in keys:
         s = status[k]
