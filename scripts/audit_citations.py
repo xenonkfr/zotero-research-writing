@@ -16,8 +16,10 @@ bib     Bib entries cited in those rows that lack required fields for their type
 fetch   For each cited key, the full text of its PDF from Zotero's own full-text index
         (Zotero desktop, localhost:23119), cached in audits/.cache/. --text-dir loads
         <key>.txt files from a folder instead.
-verify  Reads a JSON file of offered quotes ({"<row id>": "quote" or null}) and checks
-        each quote against the cached source text.
+verify  Reads a JSON file of offered quotes and checks each quote against the cached
+        source text. A row is "quote", null, or {"quote": "...", "uncovered": ["...", ...]}:
+        up to 3 verbatim pieces of the cited sentence the quote does not cover, kept only if
+        they really are in the sentence.
 report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
 clean   Deletes audits/.cache/.
 
@@ -53,6 +55,8 @@ MIN_QUOTE_WORDS = 6
 MIN_PART_WORDS = 3   # each piece of a quote split with ...
 MAX_PARTS = 3
 UNVERIFIED_CAP = 80  # an offered quote that is not in the source is shown only in part
+MAX_UNCOVERED = 3    # pieces of a sentence a found quote does not cover
+PIECE_CAP = 160
 WRAP = 160
 
 FOUND = "quote found"
@@ -706,12 +710,63 @@ def quote_in(quote, source_norm):
     return bool(parts)
 
 
+TEX_COMMAND = re.compile(r"\\[a-zA-Z@]+\*?")
+TEX_ESCAPE = re.compile(r"\\([^a-zA-Z@])")
+
+
+def strip_tex(text):
+    """The words of a LaTeX sentence or piece: cite commands, math, commands, braces and ~
+    removed; \\% and the like kept as the character; `` and '' made plain quotes."""
+    t = MATH.sub(" ", TEX_CITE.sub(" ", text))
+    t = t.replace("``", '"').replace("''", '"')
+    t = TEX_ESCAPE.sub(lambda m: " " if m.group(1).isspace() else m.group(1), t)
+    t = TEX_COMMAND.sub(" ", t)
+    return " ".join(t.replace("{", "").replace("}", "").replace("~", " ").split())
+
+
+def parse_reply(value):
+    """One row of the agent's reply: (quote or None, offered pieces, well formed). A row may be
+    a quote string, null, or {"quote": ..., "uncovered": [...]}."""
+    if value is None:
+        return None, [], True
+    if isinstance(value, str):
+        return value.strip() or None, [], True
+    if isinstance(value, dict):
+        q = value.get("quote")
+        q = (q.strip() or None) if isinstance(q, str) else None
+        u = value.get("uncovered")
+        return q, (u if isinstance(u, list) else []), True
+    return None, [], False
+
+
+def check_uncovered(sentence, pieces):
+    """Keep the offered pieces that really are in the sentence: (kept, not in the sentence,
+    dropped for another reason: not text, too short, repeated or over the limit)."""
+    target = normalise(strip_tex(sentence))
+    kept, seen, not_in, other = [], set(), 0, 0
+    for p in pieces:
+        if not isinstance(p, str):
+            other += 1
+            continue
+        words = strip_tex(p)
+        n = normalise(words)
+        if len(words.split()) < MIN_PART_WORDS or not n:
+            other += 1
+        elif n not in target:
+            not_in += 1
+        elif n in seen or len(kept) >= MAX_UNCOVERED:
+            other += 1
+        else:
+            seen.add(n)
+            kept.append(" ".join(p.split())[:PIECE_CAP])
+    return kept, not_in, other
+
+
 def check_quotes(rows, status, quotes, cache):
     results, texts = {}, {}
     for r in rows:
         st = status.get(r["key"], {"status": "not fetched"})
-        q = quotes.get(r["id"])
-        q = q.strip() if isinstance(q, str) else None
+        q, pieces, _ = parse_reply(quotes.get(r["id"]))
         res = {"quote": q or None, "note": ""}
         if st["status"] != "ok":
             res["result"] = f"{NO_TEXT} ({st['status']})"
@@ -734,6 +789,14 @@ def check_quotes(rows, status, quotes, cache):
             else:
                 res["result"] = NOT_FOUND
                 res["note"] = "the offered quote is not in the source"
+        if res["result"] == FOUND and pieces and r.get("sentence"):
+            kept, not_in, other = check_uncovered(r["sentence"], pieces)
+            if kept:
+                res["uncovered"] = kept
+            if not_in:
+                res["uncovered_not_in_sentence"] = not_in
+            if other:
+                res["uncovered_dropped_other"] = other
         results[r["id"]] = res
     return results
 
@@ -765,6 +828,26 @@ def report_path(root, today):
     return p
 
 
+def uncovered_lines(r, res, keys_of):
+    """Report lines for the parts of a sentence that a found quote does not cover."""
+    out = []
+    if res.get("uncovered"):
+        pieces = "; ".join(f"\u201c{md(p)}\u201d" for p in res["uncovered"])
+        out += ["", f"Not covered by this quote (the model's reading, not a full list): {pieces}."]
+        others = sorted({k for k in keys_of.get(r["sid"], []) if k != r["key"]})
+        if others:
+            names = ", ".join(f"`{code(k)}`" for k in others)
+            out += ["", f"This sentence also cites {names}; parts about it may be backed there."]
+    notes = []
+    if res.get("uncovered_not_in_sentence"):
+        notes.append(f"{res['uncovered_not_in_sentence']} offered piece(s) were not in the sentence")
+    if res.get("uncovered_dropped_other"):
+        notes.append(f"{res['uncovered_dropped_other']} offered piece(s) were dropped (too short, repeated or over {MAX_UNCOVERED})")
+    if notes:
+        out += ["", "Pieces: " + "; ".join(notes) + "."]
+    return out
+
+
 def write_report(root, rows, meta, bib, results, today, status=None):
     order = [NOT_FOUND, NO_TEXT, FOUND]
     group = {g: [] for g in order}
@@ -772,18 +855,25 @@ def write_report(root, rows, meta, bib, results, today, status=None):
         res = results.get(r["id"], {"result": NOT_FOUND, "quote": None, "note": "no quote was checked"})
         g = next(g for g in order if res["result"].startswith(g))
         group[g].append((r, res))
+    group[FOUND].sort(key=lambda x: not x[1].get("uncovered"))  # stable: flagged rows first
+    flagged = sum(1 for _, res in group[FOUND] if res.get("uncovered"))
+    keys_of = {}
+    for r in rows:
+        keys_of.setdefault(r["sid"], []).append(r["key"])
     out = [f"# Citation audit, {today}", "",
            f"Section: {md(meta['section'])}. Cited sentences: {meta['sentences']}. "
            f"Rows: {len(rows)}. Papers: {meta['papers']}.", "",
            "> **Read this first.** `quote found` means the source contains the quoted words. It does "
            "not mean the source supports the sentence: read each quote against its sentence. The "
            "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
+           "One quote may back only one of several claims in a sentence; check every claim. "
            "Quotes were proposed by a model and checked by a script against the PDF's indexed text.",
            "", f"## Bib entries with missing fields ({len(bib)})", ""]
     out += [f"- `{code(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in bib] or ["None."]
     titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
     for g in order:
-        out += ["", f"## {titles[g]} ({len(group[g])})", ""]
+        extra = f"; {flagged} with parts the quote does not cover" if g == FOUND and flagged else ""
+        out += ["", f"## {titles[g]} ({len(group[g])}{extra})", ""]
         if not group[g]:
             out.append("None.")
         for r, res in group[g]:
@@ -799,10 +889,11 @@ def write_report(root, rows, meta, bib, results, today, status=None):
                     out += ["", f"> Quote: \u201c{md(res['quote'], QUOTE_CAP)}\u201d"]
                 else:
                     out += ["", f"> Offered quote (not verified): \u201c{md(res['quote'], UNVERIFIED_CAP)}\u201d"]
+            out += uncovered_lines(r, res, keys_of)
             out.append("")
     p = report_path(root, today)
     p.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
-    return p, {g: len(v) for g, v in group.items()}
+    return p, {g: len(v) for g, v in group.items()}, flagged
 
 
 # ---------------------------------------------------------------- commands
@@ -890,7 +981,9 @@ def cmd_verify(args, root, cfg):
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Stop(f"cannot read quotes from {args.infile}: {e}")
     if isinstance(data, list):
-        data = {str(d.get("row")): d.get("quote") for d in data if isinstance(d, dict) and d.get("row") is not None}
+        data = {str(d.get("row")): ({"quote": d.get("quote"), "uncovered": d.get("uncovered")} if "uncovered" in d
+                                    else d.get("quote"))
+                for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
         raise Stop('quotes file must be a JSON object {"<row id>": "quote" or null}')
     known = {r["id"] for r in rows}
@@ -901,12 +994,17 @@ def cmd_verify(args, root, cfg):
     for w in unknown:
         print(f"WARN  quote for unknown row {w} ignored")
     for r in rows:
+        if not parse_reply(data.get(r["id"]))[2]:
+            print(f"WARN  reply for row {r['id']} is not a quote, null or object; treated as null")
+    for r in rows:
         print(f"{r['id']}\t{r['key']}\t{results[r['id']]['result']}")
     counts = {}
     for res in results.values():
         g = next((g for g in (NOT_FOUND, NO_TEXT, FOUND) if res["result"].startswith(g)), res["result"])
         counts[g] = counts.get(g, 0) + 1
-    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NO_TEXT, FOUND)))
+    flagged = sum(1 for res in results.values() if res.get("uncovered"))
+    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NO_TEXT, FOUND))
+          + f" uncovered_rows={flagged}")
 
 
 def cmd_report(args, root, cfg):
@@ -917,9 +1015,10 @@ def cmd_report(args, root, cfg):
     today = args.date or datetime.date.today().isoformat()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
         raise Stop("--date must be YYYY-MM-DD")
-    p, counts = write_report(root, data["rows"], data["meta"], bib, results, today, status)
+    p, counts, flagged = write_report(root, data["rows"], data["meta"], bib, results, today, status)
     print(f"REPORT {p.relative_to(root).as_posix()}")
-    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={len(bib)}")
+    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={len(bib)}"
+          + f" uncovered_rows={flagged}")
 
 
 def cmd_clean(args, root, cfg):
