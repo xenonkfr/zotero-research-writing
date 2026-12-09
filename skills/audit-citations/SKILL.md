@@ -20,10 +20,10 @@ A line starting with `STOP` means the step could not run: show it to the user an
 
 ## 1. Collect
 
-1. `AUDIT rows [--section <name>]`. The last line is `COUNT section=... sentences=N rows=M papers=K`.
+1. `AUDIT rows [--section <name>]`. The last line is `COUNT section=... sentences=N rows=M papers=K`. A line `SAME  report=<path>` means the cited sentences and their bib entries are unchanged since that report; `CHANGED  report=<path>` means they changed since it. No such line means there is no earlier report with a fingerprint for this section.
 2. `AUDIT bib`.
 3. `AUDIT fetch [--text-dir <folder>]`. Each `TEXT` line gives a key, its status and, when the status is `ok`, the path of its cached text file. If every status is `Zotero not running` or `Zotero local API error ...`, show it, tell the user to start Zotero desktop (and, for error 403, to turn on Settings → Advanced → "Allow other applications on this computer to communicate with Zotero"), and stop. A key fetched by DOI, arXiv id or title rather than citation key shows `(matched by ...)`, and one fetched from a group library shows `(from group library N)`; list those so the user can check each is the cited paper. `not in the project's Zotero collection` means the paper must be added to the project's collection (with `/add-papers`, or by hand in Zotero) before it can be audited.
-4. Tell the user: the section, the number of cited sentences, and how many papers have text and will each be read by one agent. Say that this uses tokens (roughly one paper's full text per agent). Ask whether to continue, and stop until they answer.
+4. Tell the user: the section, the number of cited sentences, and how many papers have text and will each be read by one agent. If `rows` printed `SAME`, say first that the cited text and bib entries are the same as in that report, so a new audit would likely repeat it. Say that this uses tokens (roughly one paper's full text per agent). Ask whether to continue, and stop until they answer.
 
 ## 2. Read
 

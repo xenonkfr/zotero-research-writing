@@ -211,6 +211,8 @@ Then:
 
 Steps 5 and 6 can repeat. All of these are commands you start; Claude does not start them on its own. Each one runs the checker at the end and none of them commits unless you ask.
 
+**Signing off an audit.** The plugin keeps no sign-off record. When you have read every row of a report and want to record that, put it in git: commit the paper with a trailer such as `Citations-audited: Related Work, 32 rows, fingerprint 3f9c0a1b2d4e, 2026-12-09` (the fingerprint is in the report header), or tag that commit. `git log --grep Citations-audited` finds it later, and `git diff <commit> -- <section file>` shows what changed since. The fingerprint changes when a cited sentence (its words, its file or its order) or one of its bib entries changes, including fields inherited through `crossref`; editing a sentence without a cite does not change it. It shows whether those changed, not that anyone read the report.
+
 Markers the commands leave for you:
 
 | Marker in the `.tex` | Meaning | How to clear it |
