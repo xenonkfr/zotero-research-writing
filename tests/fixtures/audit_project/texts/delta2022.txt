@@ -1,0 +1,1 @@
+Retrieval augmentation improves recall on every benchmark we tried, by a wide margin.

@@ -1,0 +1,1 @@
+Dense attention remains the default choice in prior systems because it is simple to train and tune.

@@ -24,12 +24,14 @@ New here? The [end-to-end guide](docs/GUIDE.md) walks through setup, tying a pro
 | `/draft-section <section>` | Skill (command) | Writes one section of the LaTeX, citing only bib keys and using numbers only from the results file |
 | `/figure <figure_id>` | Skill (command) | Makes one figure from the outline's plotting plan, as code in the repo plus rendered output |
 | `/mock-review [focus]` | Skill (command) | Writes a critical mock review of the paper to `reviews/YYYY-MM-DD.md`. It cannot edit the paper |
+| `/audit-citations [--section <name>]` | Skill (command) | Audits the cites in one section (Related Work by default): bib entries with missing fields, and for each cited sentence a quote from the cited PDF that a script checks. Writes `audits/YYYY-MM-DD.md`. Changes no paper, bib or Zotero item |
+| `citation-auditor` | Agent | Used by `/audit-citations`: reads one cached paper text and proposes quotes. Read and Grep only; no shell, write, web or Zotero tools. Its prompt tells it to read only the file it is given; the tool list does not enforce that |
 | `/revise <reviews/file.md>` | Skill (command) | Answers one review with targeted edits and logs each change in `worklog.md` |
 | `/format-check` | Skill (command) | Checks the compile log, page count and anonymity, and fixes layout only |
 | commit gate | Hook | Before Claude runs `git commit` in a project with `research.config.json`, runs the checker and blocks the commit on FAIL |
 | `zotero` | MCP server | [zotero-mcp-server](https://pypi.org/project/zotero-mcp-server/): local reads through Zotero desktop, writes through the web API |
 
-The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise`, `/format-check`) and `/ingest-check` are user-only (`disable-model-invocation`): Claude does not start them on its own. `/ingest-check` is the only command that commits. `research-rules` loads automatically. Claude may start `/research-init`, `/find-gap`, `/add-papers` and `/check-citations` when you ask for what they do. When Claude starts `/check-citations` on its own it fixes FAIL lines, and it fills in missing locations only if you asked for `--fix`.
+The six writing commands (`/outline`, `/draft-section`, `/figure`, `/mock-review`, `/revise`, `/format-check`), `/audit-citations` and `/ingest-check` are user-only (`disable-model-invocation`): Claude does not start them on its own. `/ingest-check` is the only command that commits. `research-rules` loads automatically. Claude may start `/research-init`, `/find-gap`, `/add-papers` and `/check-citations` when you ask for what they do. When Claude starts `/check-citations` on its own it fixes FAIL lines, and it fills in missing locations only if you asked for `--fix`.
 
 ## Setup on each computer
 
@@ -119,10 +121,13 @@ Before the first command, write the research questions, contributions and method
 /figure fig_accuracy
 /draft-section "Related Work"
 /mock-review
+/audit-citations                   # cites with no supporting quote; report in audits/
 /revise reviews/<date>.md
 /format-check
 /check-citations                   # any time; the commit gate also runs the checker
 ```
+
+`/audit-citations` goes one step further than the checker. For each cited sentence in one section (Related Work unless `"audit": {"section": "..."}` in `research.config.json` or `--section` says otherwise), an agent proposes a supporting quote from the cited paper's PDF text, and a script checks that the quote is really in that text. The report in `audits/YYYY-MM-DD.md` starts with the bib entries that lack required fields, then lists the cites with no supporting quote, then the cites whose paper has no text, then the quotes found. `quote found` means the words exist in the source; it does not mean the source supports the sentence, and the audit does not detect selective citing. The text comes from Zotero's own full-text index, so Zotero desktop must be running and the PDFs indexed. It searches only the project's Zotero collection (`zotero.collection_key`, set by `/research-init`) and its subcollections, so a cited paper that is not in that collection is reported as `not in the project's Zotero collection`. Within the collection each bib key is matched by its citation key, else by the bib entry's DOI, arXiv id or title (a title needs four or more words and the same year); the output and the report mark every match that was not by citation key, so you can check it is the right paper. Only a project with no collection key falls back to your whole library and then your group libraries, with a warning; Zotero indexes at most 100 pages per PDF by default (Settings → Search), so for a longer paper a quote that is not in the indexed pages is reported as `no source text (truncated: ...)` rather than as missing. Reading uses tokens: about one paper's full text per cited paper, and the command asks before it starts. `audits/` gets its own `.gitignore`, because reports quote the papers: do not commit them to a public repo. For Markdown papers rather than LaTeX, look at a general claim-checking tool such as citefact.
 
 Citations in `.tex` use the same location rule as the Markdown docs. Put `% [@key, loc]` on the same line as a `\cite` or directly above it, or write `\cite[loc]{key}`. A `% TODO cite: Author (Exact Title)` comment marks a source that is not in the bib yet. The checker fails on it, so it blocks commits.
 
@@ -145,7 +150,8 @@ Facts come only from sources opened in the session. Bib entries are built from f
 - **Zotero.** The `zotero-mcp` server reads your library through Zotero desktop on `localhost:23119`, and writes item metadata and collections through `api.zotero.org` with your API key. It never uploads files.
 - **Library search.** `/find-gap` searches every Zotero library on this computer, group libraries included, and the check file it writes names the works it finds there. Writes go only to the project's collection.
 - **Literature lookups.** `/find-gap` and `/add-papers` query `export.arxiv.org`, `arxiv.org`, `api.crossref.org`, `doi.org` and `api.semanticscholar.org`, and may open venue pages and run web searches. Queries contain your search terms and paper identifiers; the citation lookups on Semantic Scholar send the arXiv id or DOI of each work they start from.
-- **Local scripts.** `scripts/check_citations.py` (reads the files named in the config), `scripts/save_review.py` (writes one new file in `reviews/`) and `scripts/commit_gate.py` (the hook). All are standard-library Python.
+- **Local scripts.** `scripts/check_citations.py` (reads the files named in the config), `scripts/save_review.py` (writes one new file in `reviews/`), `scripts/commit_gate.py` (the hook) and `scripts/audit_citations.py` (`/audit-citations`; reads the tex and bib files, reads item metadata and PDF full text from Zotero desktop on `localhost:23119`, and writes only under `audits/`). All are standard-library Python.
+- **`/audit-citations`** sends the cited sentences and the cited papers' full text to the model provider your Claude Code session already uses, as any file Claude reads would be. If the project's collection is in a group library, or a project without a collection key falls back to your group libraries, that includes PDFs other members added under their own sharing terms. The script talks to Zotero on `localhost` directly, never through a system proxy. It sends nothing anywhere else. The cached text in `audits/.cache/` stays on your computer; `audit_citations.py clean` deletes it.
 - **`/figure`** runs the plotting scripts it writes under `figures/` without asking each time, and may run `dot` and `pdflatex`. It does not run your experiment code.
 - Your API key is stored in the OS credential store. It is not written to any project file.
 

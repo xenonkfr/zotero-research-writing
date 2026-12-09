@@ -1,0 +1,3 @@
+We find that sparse gat-
+ing halves the routing cost of large models compared with dense baselines, as shown in
+Section 3. The eﬃciency gain holds for “all tested sizes”.

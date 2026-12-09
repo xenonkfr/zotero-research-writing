@@ -11,6 +11,7 @@
     "code": []
   },
   "strict": false,
+  "audit": {"section": "Related Work"},
   "verified_claim_docs": ["plan.md"],
   "claim_line_exempt_prefixes": ["**Legend", "**How this", "| Item"],
   "non_citation_urls": [],
