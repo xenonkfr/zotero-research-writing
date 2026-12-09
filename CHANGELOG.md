@@ -1,13 +1,18 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-09)
 
 Added
 
-- `/audit-citations [--section <name>]` audits the cites in one section of the LaTeX paper (Related Work by default, or `"audit": {"section": "..."}` in `research.config.json`). It lists each cited sentence with its key and recorded location, reports bib entries that lack required fields for their type, has an agent propose a verbatim supporting quote from each cited PDF's Zotero full text (searched in the project's Zotero collection only), checks every quote with a script, and writes `audits/YYYY-MM-DD.md`: bib problems, then the cites with no supporting quote, then those whose paper has no text, then the quotes found. It changes no paper, bib or Zotero item, and asks before reading because it uses tokens. A found quote does not mean the claim is supported, and selective citing is not detected.
-- `scripts/audit_citations.py` (standard library) behind it: `rows`, `bib`, `fetch`, `verify`, `report`, `clean`. It reads full text from Zotero desktop on `localhost:23119` and writes only under `audits/`, which gets a `.gitignore` containing `*`.
-- `citation-auditor`, the plugin's first agent: Read and Grep only, no shell, web or Zotero tools.
-- An eval case, `audit-citations-runs`, on a synthetic paper.
+- `/audit-citations [--section <name>]` audits the cites in one section of the LaTeX paper (Related Work by default, or `"audit": {"section": "..."}` in `research.config.json`). It lists each cited sentence with its key and recorded location, reports bib entries that lack required fields for their type (fields inherited through `crossref` count), has an agent propose a verbatim supporting quote from each cited PDF's Zotero full text, checks every quote with a script, and writes `audits/YYYY-MM-DD.md`: bib problems, then the cites with no supporting quote, then those whose paper has no text, then the quotes found. It reads `\cite`, natbib and biblatex cite commands. It changes no paper, bib or Zotero item, and asks before reading because it uses tokens. A found quote does not mean the claim is supported, and selective citing is not detected.
+- Papers are looked up only in the project's Zotero collection (`zotero.collection_key`) and its subcollections, by citation key, else by the bib entry's DOI, arXiv id or title (four or more words, same year). Matches not made by citation key are marked in the output and the report. Statuses for papers without text: `not in the project's Zotero collection`, `no PDF`, `no full text`, `Zotero not running`, `Zotero local API error <code>`, and `truncated` when a quote is not in the pages Zotero indexed. A project without a collection key searches the whole library, own library first, with a warning.
+- `scripts/audit_citations.py` (standard library) behind it: `rows`, `bib`, `fetch`, `verify`, `report`, `clean`. It reads metadata and full text from Zotero desktop on `localhost:23119`, never through a system proxy, and writes only under `audits/`, which gets a `.gitignore` containing `*`.
+- `citation-auditor`, the plugin's first agent: Read and Grep only, no shell, write, web or Zotero tools.
+- An eval case, `audit-citations-runs`, on a synthetic paper. It needs a sandboxed shell, so it runs on Linux or macOS.
+
+Changed
+
+- `research.config.json` template: optional `"audit": {"section": "Related Work"}`.
 
 ## 0.3.1 (2026-12-08)
 
