@@ -175,6 +175,7 @@ class Quotes(unittest.TestCase):
         self.assertTrue(ac.quote_in("The efficient gating ... for all sizes.", src))
         self.assertFalse(ac.quote_in("for all sizes ... The efficient gating", src))
         self.assertFalse(ac.quote_in("the efficient routing halves the cost", src))
+        self.assertFalse(ac.quote_in("The efficient ... the cost ... all sizes", src))  # 2-word pieces
 
     def test_hash_filenames_are_windows_safe(self):
         names = {ac.key_file(k) for k in ("CON", "a:b", "x/y", "nul", "über")}
@@ -259,6 +260,26 @@ class EndToEnd(Project):
         self.assertNotIn("<b>", line)
         self.assertIn("\\<b\\>", line)
 
+    def test_date_must_be_a_date(self):
+        self.pipeline({})
+        code, out = run(self.tmp, "report", "--date", "../../escape")
+        self.assertEqual(code, 2)
+        self.assertFalse(any(self.tmp.parent.glob("escape*")))
+
+    def test_text_dir_key_cannot_leave_folder(self):
+        (self.tmp / "secret.txt").write_text("private words here and more", encoding="utf-8")
+        (self.tmp / "sections" / "related.tex").write_text(
+            "\\section{Related Work}\nA claim \\cite{../secret}.\n", encoding="utf-8")
+        run(self.tmp, "rows")
+        code, out = run(self.tmp, "fetch", "--text-dir", "texts")
+        self.assertIn("../secret\tno text file", out)
+
+    def test_gitignore_without_star_warns(self):
+        (self.tmp / "audits").mkdir()
+        (self.tmp / "audits" / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+        code, out = run(self.tmp, "rows")
+        self.assertIn("WARN  audits/.gitignore", out)
+
     def test_missing_steps_stop(self):
         code, out = run(self.tmp, "report")
         self.assertEqual(code, 2)
@@ -276,6 +297,102 @@ class EndToEnd(Project):
         for p in new:
             if p.name != "q.json":
                 self.assertEqual(p.relative_to(self.tmp).parts[0], "audits", p)
+
+
+class MoreScanner(Project):
+    def test_natbib_and_biblatex_cites(self):
+        self.make({"main.tex": "\\section{Related Work}\nA \\parencite{a}. B \\textcite[p. 2]{b}. "
+                               "C \\citealp{c}. D \\Citet{d}. E \\autocite{e}.\n"})
+        rows = self.rows()
+        self.assertEqual([r["key"] for r in rows], list("abcde"))
+        self.assertEqual(rows[1]["location"], "p. 2")
+
+
+class MoreBib(Project):
+    def test_crossref_fields_count(self):
+        self.make({"main.tex": "\\section{Related Work}\nA \\cite{x}.\n",
+                   "refs.bib": "@inproceedings{x, author={A}, title={T}, crossref={conf}}\n"
+                               "@proceedings{conf, title={Proc of Conf}, year={2020}}\n"})
+        run(self.tmp, "rows")
+        code, out = run(self.tmp, "bib")
+        self.assertIn("bib_problems=0", out)
+
+
+class MoreQuotes(unittest.TestCase):
+    ROWS = [{"id": "r1", "key": "k"}]
+
+    def check(self, status, quotes, text="alpha beta gamma delta epsilon zeta eta theta"):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "f.txt").write_text(text, encoding="utf-8")
+        return ac.check_quotes(self.ROWS, {"k": {"file": "f.txt", **status}}, quotes, tmp)["r1"]["result"]
+
+    def test_truncated_paper_with_no_quote_is_no_source_text(self):
+        r = self.check({"status": "ok", "truncated": True, "pages": "100 of 140"}, {"r1": None})
+        self.assertTrue(r.startswith("no source text (truncated"), r)
+
+    def test_too_many_pieces(self):
+        q = "alpha beta gamma ... delta epsilon zeta ... eta theta alpha ... beta gamma delta"
+        self.assertFalse(ac.quote_in(q, ac.normalise("alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta")))
+
+    def test_code_span_text_is_not_escaped(self):
+        self.assertEqual(ac.code("smith_2020 & `x`"), "smith_2020 & 'x'")
+
+
+class ZoteroMatch(unittest.TestCase):
+    """zotero_items and fetch_zotero with the local API replaced by a dict."""
+
+    def setUp(self):
+        self.items = [
+            {"data": {"key": "AAA", "citationKey": "bbtKey2020", "title": "One"}},
+            {"data": {"key": "BBB", "citationKey": "other", "DOI": "10.1000/XYZ", "title": "Two"}},
+            {"data": {"key": "CCC", "citationKey": "", "url": "https://arxiv.org/abs/2101.00001", "title": "Three"}},
+            {"data": {"key": "DDD", "title": "A {Fourth} Paper: Title"}},
+        ]
+        self.calls = []
+        orig = ac.zget
+        self.addCleanup(setattr, ac, "zget", orig)
+        ac.zget = self.fake
+
+    def fake(self, path, params=None):
+        self.calls.append(path)
+        if path == "/users/0/groups":
+            return []
+        if path == "/users/0/items/top":
+            return self.items
+        raise AssertionError(path)
+
+    def test_match_order(self):
+        bib = {"plain2020doi": {"fields": {"doi": "https://doi.org/10.1000/xyz"}},
+               "plain2021arx": {"fields": {"eprint": "2101.00001"}},
+               "plain2022ttl": {"fields": {"title": "A Fourth Paper -- Title"}},
+               "nothing": {"fields": {"title": "Unknown"}}}
+        found = ac.zotero_items(["bbtKey2020", "plain2020doi", "plain2021arx", "plain2022ttl", "nothing"], bib)
+        self.assertEqual(found["bbtKey2020"][1:], ("AAA", "key"))
+        self.assertEqual(found["plain2020doi"][1:], ("BBB", "doi"))
+        self.assertEqual(found["plain2021arx"][1:], ("CCC", "arxiv"))
+        self.assertEqual(found["plain2022ttl"][1:], ("DDD", "title"))
+        self.assertNotIn("nothing", found)
+
+    def test_errors_become_statuses(self):
+        import urllib.error
+
+        def refused(path, params=None):
+            raise urllib.error.URLError("refused")
+        ac.zget = refused
+        self.assertEqual(ac.fetch_zotero(["a"], {}, Path("."))["a"]["status"], "Zotero not running")
+
+        def forbidden(path, params=None):
+            raise urllib.error.HTTPError(path, 403, "Forbidden", {}, None)
+        ac.zget = forbidden
+        self.assertTrue(ac.fetch_zotero(["a"], {}, Path("."))["a"]["status"].startswith("Zotero local API error 403"))
+
+        def dies_later(path, params=None):
+            if path.endswith("/children"):
+                raise urllib.error.URLError("gone")
+            return self.fake(path, params)
+        ac.zget = dies_later
+        self.assertEqual(ac.fetch_zotero(["bbtKey2020"], {}, Path("."))["bbtKey2020"]["status"], "Zotero not running")
 
 
 if __name__ == "__main__":

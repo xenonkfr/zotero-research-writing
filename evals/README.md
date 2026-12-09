@@ -11,7 +11,7 @@ claude plugin eval . --scaffold --case add-papers-fires --ablation none   # one 
 
 `--scaffold` lets `research-rules-loads/fixture.sh` create its small project. Each run starts a real Claude session on your account, so it uses tokens. Results are written to `evals/results/`, which is ignored by git.
 
-The six writing commands, `/audit-citations` and `/ingest-check` are user-only, so the model cannot start them and they have no trigger case. Run the audit case on its own with a cost ceiling:
+The six writing commands, `/audit-citations` and `/ingest-check` are user-only, so the model cannot start them and they have no trigger case. That case needs Bash and Write, which only `--allow-tools` can grant, so it fails in a plain run of the whole suite. Run it on its own with a cost ceiling:
 
 ```
 claude plugin eval . --scaffold --case audit-citations-runs --ablation none --allow-tools "Bash(python *)" Write --max-cost-usd 1

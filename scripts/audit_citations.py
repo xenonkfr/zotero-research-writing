@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_citations import (  # noqa: E402  (also sets stdout to UTF-8)
-    CITE, CONFIG_NAME, TEX_CITE, TEX_INPUT, TEX_OPT, ConfigError, cite_keys, find_root,
+    CITE, CONFIG_NAME, TEX_INPUT, TEX_OPT, ConfigError, cite_keys, find_root,
     load_config, split_comment,
 )
 
@@ -50,6 +50,9 @@ DEFAULT_SECTION = "Related Work"
 ZOTERO = "http://localhost:23119/api"
 QUOTE_CAP = 300
 MIN_QUOTE_WORDS = 6
+MIN_PART_WORDS = 3   # each piece of a quote split with ...
+MAX_PARTS = 3
+UNVERIFIED_CAP = 80  # an offered quote that is not in the source is shown only in part
 WRAP = 160
 
 FOUND = "quote found"
@@ -57,6 +60,9 @@ NOT_FOUND = "no supporting quote found"
 NO_TEXT = "no source text"
 
 SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}")
+# natbib and biblatex forms too; the checker's TEX_CITE knows only the classic ones.
+TEX_CITE = re.compile(r"\\(nocite|[cC]ite[pt]?|citealp|citealt|citeauthor|citeyear|[pP]arencite|[tT]extcite"
+                      r"|[aA]utocite|[fF]ootcite|[sS]martcite|supercite)\*?\s*((?:\[[^\]]*\]\s*){0,2})\{([^}]*)\}")
 HEADING = re.compile(r"\\(?:sub)+section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}|\\paragraph\*?\s*\{[^{}]*\}")
 MATH = re.compile(r"\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)", re.S)
 ABBREV = {"al", "e.g", "i.e", "fig", "figs", "eq", "eqs", "sec", "secs", "tab", "cf", "vs",
@@ -116,6 +122,8 @@ def audits_dir(root):
     ignore = d / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n", encoding="utf-8")
+    elif "*" not in ignore.read_text(encoding="utf-8", errors="replace").split():
+        print("WARN  audits/.gitignore does not contain a line '*': cached paper text and reports may be committed")
     return d
 
 
@@ -147,7 +155,10 @@ def tex_lines(root, path, seen, out, warns):
     """Append (file, line, code, comment) for path in document order, expanding
     \\input and \\include where they occur. Paths outside root are refused."""
     real = path.resolve()
-    rel = real.relative_to(root.resolve()).as_posix()
+    try:
+        rel = real.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        raise Stop(f"tex file outside the project: {path}")
     if real in seen:
         return
     seen.add(real)
@@ -419,6 +430,14 @@ def load_bibs(root, cfg):
         if p.is_file():
             for k, v in parse_bib(p.read_text(encoding="utf-8", errors="replace")).items():
                 entries.setdefault(k, {**v, "file": b})
+    for e in entries.values():  # fields inherited through crossref / xdata count as present
+        for ref in ("crossref", "xdata"):
+            parent = entries.get(e["fields"].get(ref, ""))
+            if parent:
+                for name, val in parent["fields"].items():
+                    e["fields"].setdefault(name, val)
+                if parent["type"] == "proceedings" and "title" in parent["fields"]:
+                    e["fields"].setdefault("booktitle", parent["fields"]["title"])
     return entries
 
 
@@ -431,30 +450,73 @@ def zget(path, params=None):
         return json.loads(r.read().decode("utf-8"))
 
 
-def zotero_items(keys):
-    """{citation key: library path prefix + item key} for the keys found, searching the
-    user library and then each group library."""
-    found = {}
+ARXIV_ID = re.compile(r"(?:arxiv\.org/(?:abs|pdf)/|arXiv:\s*|10\.48550/arXiv\.)(\d{4}\.\d{4,5})", re.I)
+
+
+def norm_doi(v):
+    v = (v or "").strip().casefold()
+    v = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", v)
+    return v if v.startswith("10.") else ""
+
+
+def norm_plain_title(t):
+    t = re.sub(r"\\[a-zA-Z]+\*?|[{}]", "", t or "")
+    return re.sub(r"[\W_]+", " ", t).strip().casefold()
+
+
+def ids_of_bib(entry):
+    """(DOI, arXiv id, title) of a bib entry, each normalised, '' when absent."""
+    f = (entry or {}).get("fields", {})
+    m = ARXIV_ID.search(" ".join(f.get(x, "") for x in ("eprint", "url", "doi", "note", "howpublished")))
+    arxiv = m.group(1) if m else (f.get("eprint", "") if re.fullmatch(r"\d{4}\.\d{4,5}", f.get("eprint", "")) else "")
+    return norm_doi(f.get("doi")), arxiv, norm_plain_title(f.get("title"))
+
+
+def ids_of_item(d):
+    blob = " ".join(str(d.get(x) or "") for x in ("url", "DOI", "extra", "archiveID"))
+    m = ARXIV_ID.search(blob)
+    return norm_doi(d.get("DOI")), m.group(1) if m else "", norm_plain_title(d.get("title"))
+
+
+def zotero_items(keys, bib):
+    """{cite key: (library path, item key, how matched)} for the keys found. An item matches
+    by its citation key, else by the bib entry's DOI, arXiv id or title, in that order.
+    Searches the user library, then each group library."""
     libs = ["/users/0"]
     try:
         libs += [f"/groups/{g['id']}" for g in zget("/users/0/groups", {"format": "json"})]
     except urllib.error.HTTPError:
         pass
+    index = {"key": {}, "doi": {}, "arxiv": {}, "title": {}}
     for lib in libs:
         start = 0
-        while len(found) < len(keys):
-            batch = zget(f"{lib}/items/top", {"format": "json", "limit": 100, "start": start})
+        while True:
+            try:
+                batch = zget(f"{lib}/items/top", {"format": "json", "limit": 100, "start": start})
+            except urllib.error.HTTPError:
+                if lib == libs[0]:
+                    raise
+                break  # one unreadable group library does not stop the rest
             for it in batch:
                 d = it.get("data", {})
                 ck = d.get("citationKey") or ""
                 if not ck:
                     m = re.search(r"^Citation Key:\s*(\S+)", d.get("extra") or "", re.M)
                     ck = m.group(1) if m else ""
-                if ck in keys and ck not in found:
-                    found[ck] = (lib, d["key"])
+                doi, arxiv, title = ids_of_item(d)
+                for kind, v in (("key", ck), ("doi", doi), ("arxiv", arxiv), ("title", title)):
+                    if v:
+                        index[kind].setdefault(v, (lib, d["key"]))
             if len(batch) < 100:
                 break
             start += 100
+    found = {}
+    for k in keys:
+        doi, arxiv, title = ids_of_bib(bib.get(k))
+        for kind, v in (("key", k), ("doi", doi), ("arxiv", arxiv), ("title", title)):
+            if v and v in index[kind]:
+                found[k] = (*index[kind][v], kind)
+                break
     return found
 
 
@@ -473,46 +535,60 @@ def wrap(text):
     return "\n".join(out) + "\n"
 
 
-def fetch_zotero(keys, cache):
+def zotero_error(e):
+    if isinstance(e, urllib.error.HTTPError):
+        hint = " (is 'Allow other applications on this computer to communicate with Zotero' on?)" if e.code == 403 else ""
+        return f"Zotero local API error {e.code}{hint}"
+    return "Zotero not running"
+
+
+def fetch_zotero(keys, bib, cache):
     status = {}
     try:
-        items = zotero_items(set(keys))
-    except (urllib.error.URLError, OSError, ValueError):
-        return {k: {"status": "Zotero not running"} for k in keys}
+        items = zotero_items(keys, bib)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {k: {"status": zotero_error(e)} for k in keys}
     for k in keys:
         if k not in items:
             status[k] = {"status": "no Zotero item"}
             continue
-        lib, item = items[k]
-        pdfs = [c["data"]["key"] for c in zget(f"{lib}/items/{item}/children", {"format": "json"})
-                if c.get("data", {}).get("contentType") == "application/pdf"]
-        if not pdfs:
-            status[k] = {"status": "no PDF"}
-            continue
-        status[k] = {"status": "no full text"}
-        for att in pdfs:
-            try:
-                ft = zget(f"{lib}/items/{att}/fulltext")
-            except urllib.error.HTTPError:
-                continue
-            content = ft.get("content") or ""
-            if not content.strip():
-                continue
-            (cache / key_file(k)).write_text(wrap(content), encoding="utf-8")
-            ip, tp = ft.get("indexedPages"), ft.get("totalPages")
-            ic, tc = ft.get("indexedChars"), ft.get("totalChars")
-            truncated = bool((ip and tp and ip < tp) or (ic and tc and ic < tc))
-            status[k] = {"status": "ok", "file": key_file(k), "truncated": truncated,
-                         "pages": f"{ip} of {tp}" if tp else ""}
-            break
+        try:
+            status[k] = fetch_one(k, items[k], cache)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            status[k] = {"status": zotero_error(e)}
     return status
+
+
+def fetch_one(k, match, cache):
+    lib, item, how = match
+    pdfs = [c["data"]["key"] for c in zget(f"{lib}/items/{item}/children", {"format": "json"})
+            if c.get("data", {}).get("contentType") == "application/pdf"]
+    if not pdfs:
+        return {"status": "no PDF", "matched": how}
+    for att in pdfs:
+        try:
+            ft = zget(f"{lib}/items/{att}/fulltext")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue
+            raise
+        content = ft.get("content") or ""
+        if not content.strip():
+            continue
+        (cache / key_file(k)).write_text(wrap(content), encoding="utf-8")
+        ip, tp = ft.get("indexedPages"), ft.get("totalPages")
+        ic, tc = ft.get("indexedChars"), ft.get("totalChars")
+        truncated = bool((ip and tp and ip < tp) or (ic and tc and ic < tc))
+        return {"status": "ok", "file": key_file(k), "truncated": truncated,
+                "pages": f"{ip} of {tp}" if tp else "", "matched": how}
+    return {"status": "no full text", "matched": how}
 
 
 def fetch_dir(keys, folder, cache):
     status = {}
     for k in keys:
         p = folder / f"{k}.txt"
-        if not p.is_file():
+        if p.resolve().parent != folder.resolve() or not p.is_file():
             status[k] = {"status": "no text file"}
             continue
         (cache / key_file(k)).write_text(wrap(p.read_text(encoding="utf-8")), encoding="utf-8")
@@ -539,6 +615,8 @@ def normalise(text):
 
 def quote_in(quote, source_norm):
     parts = [p for p in re.split(r"\.\.\.|\u2026|\[\.\.\.\]", quote) if p.strip()]
+    if len(parts) > MAX_PARTS or any(len(p.split()) < MIN_PART_WORDS for p in parts):
+        return False
     pos = 0
     for p in parts:
         k = source_norm.find(normalise(p), pos)
@@ -557,6 +635,9 @@ def check_quotes(rows, status, quotes, cache):
         res = {"quote": q or None, "note": ""}
         if st["status"] != "ok":
             res["result"] = f"{NO_TEXT} ({st['status']})"
+        elif not q and st.get("truncated"):
+            res["result"] = f"{NO_TEXT} (truncated: Zotero indexed {st.get('pages') or 'part'} pages)"
+            res["note"] = "no quote in the indexed part"
         elif not q:
             res["result"] = NOT_FOUND
         else:
@@ -589,6 +670,11 @@ def md(text, cap=None):
     return MD_SPECIAL.sub(r"\\\1", text.replace("&", "&amp;"))
 
 
+def code(text):
+    """Text for inside a code span, where Markdown escapes would show literally."""
+    return " ".join(str(text).replace("`", "'").split())
+
+
 def report_path(root, today):
     d = audits_dir(root)
     p = d / f"{today}.md"
@@ -614,7 +700,7 @@ def write_report(root, rows, meta, bib, results, today):
            "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
            "Quotes were proposed by a model and checked by a script against the PDF's indexed text.",
            "", f"## Bib entries with missing fields ({len(bib)})", ""]
-    out += [f"- `{md(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in bib] or ["None."]
+    out += [f"- `{code(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in bib] or ["None."]
     titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
     for g in order:
         out += ["", f"## {titles[g]} ({len(group[g])})", ""]
@@ -622,12 +708,14 @@ def write_report(root, rows, meta, bib, results, today):
             out.append("None.")
         for r, res in group[g]:
             loc = f", recorded location: {md(r['location'])}" if r["location"] else ", no recorded location"
-            out += [f"### {md(r['file'])}:{r['line']}, `{md(r['key'])}`{loc}", "",
+            out += [f"### {md(r['file'])}:{r['line']}, `{code(r['key'])}`{loc}", "",
                     f"Sentence ({r['sid']}): {md(r['sentence'], 600)}", "",
                     f"Result: {md(res['result'])}" + (f"; {md(res['note'])}." if res["note"] else ".")]
             if res["quote"]:
-                label = "Quote" if g == FOUND else "Offered quote"
-                out += ["", f"> {label}: \u201c{md(res['quote'], QUOTE_CAP)}\u201d"]
+                if g == FOUND:
+                    out += ["", f"> Quote: \u201c{md(res['quote'], QUOTE_CAP)}\u201d"]
+                else:
+                    out += ["", f"> Offered quote (not verified): \u201c{md(res['quote'], UNVERIFIED_CAP)}\u201d"]
             out.append("")
     p = report_path(root, today)
     p.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
@@ -682,12 +770,14 @@ def cmd_fetch(args, root, cfg):
             raise Stop(f"--text-dir is not a folder: {args.text_dir}")
         status = fetch_dir(keys, folder, cache)
     else:
-        status = fetch_zotero(keys, cache)
+        status = fetch_zotero(keys, load_bibs(root, cfg), cache)
     save_json(root, "fetch.json", status)
     for k in keys:
         s = status[k]
         extra = " (truncated: Zotero indexed " + s["pages"] + " pages)" if s.get("truncated") else ""
         path = f"\taudits/.cache/{s['file']}" if s["status"] == "ok" else ""
+        if s.get("matched") and s["matched"] != "key":
+            path += f"\t(matched by {s['matched']})"
         print(f"TEXT  {k}\t{s['status']}{extra}{path}")
     ok = sum(1 for s in status.values() if s["status"] == "ok")
     print(f"COUNT papers={len(keys)} with_text={ok}")
@@ -702,10 +792,11 @@ def cmd_verify(args, root, cfg):
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Stop(f"cannot read quotes from {args.infile}: {e}")
     if isinstance(data, list):
-        data = {d.get("row"): d.get("quote") for d in data if isinstance(d, dict)}
+        data = {str(d.get("row")): d.get("quote") for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
         raise Stop('quotes file must be a JSON object {"<row id>": "quote" or null}')
     known = {r["id"] for r in rows}
+    data = {str(k): v for k, v in data.items()}
     unknown = sorted(k for k in data if k not in known)
     results = check_quotes(rows, status, data, root / "audits" / ".cache")
     save_json(root, "verify.json", results)
@@ -725,6 +816,8 @@ def cmd_report(args, root, cfg):
     bib = load_json(root, "bib.json", "bib")
     results = load_json(root, "verify.json", "verify")
     today = args.date or datetime.date.today().isoformat()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
+        raise Stop("--date must be YYYY-MM-DD")
     p, counts = write_report(root, data["rows"], data["meta"], bib, results, today)
     print(f"REPORT {p.relative_to(root).as_posix()}")
     print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={len(bib)}")

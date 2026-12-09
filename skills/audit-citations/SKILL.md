@@ -1,6 +1,6 @@
 ---
 name: audit-citations
-description: Audits the cites in one section of the LaTeX paper (Related Work by default). Lists each cited sentence, reports bib entries with missing required fields, has a restricted agent propose a supporting quote from each cited PDF's Zotero full text, checks every quote with a script, and writes a Markdown report in audits/ with the cites that have no supporting quote at the top.
+description: Audits the cites in one section of the LaTeX paper (Related Work by default). Lists each cited sentence, reports bib entries with missing required fields, has a restricted agent propose a supporting quote from each cited PDF's Zotero full text, checks every quote with a script, and writes a Markdown report in audits/ that lists the cites with no supporting quote before the others.
 argument-hint: "[--section <name>] [--text-dir <folder>]"
 disable-model-invocation: true
 allowed-tools:
@@ -22,7 +22,7 @@ A line starting with `STOP` means the step could not run: show it to the user an
 
 1. `AUDIT rows [--section <name>]`. The last line is `COUNT section=... sentences=N rows=M papers=K`.
 2. `AUDIT bib`.
-3. `AUDIT fetch [--text-dir <folder>]`. Each `TEXT` line gives a key, its status and, when the status is `ok`, the path of its cached text file. If every status is `Zotero not running`, tell the user to start Zotero desktop and stop.
+3. `AUDIT fetch [--text-dir <folder>]`. Each `TEXT` line gives a key, its status and, when the status is `ok`, the path of its cached text file. If every status is `Zotero not running` or `Zotero local API error ...`, show it, tell the user to start Zotero desktop (and, for error 403, to turn on Settings → Advanced → "Allow other applications on this computer to communicate with Zotero"), and stop. A key fetched by DOI, arXiv id or title rather than citation key shows `(matched by ...)`; mention those so the user can check the match.
 4. Tell the user: the section, the number of cited sentences, and how many papers have text and will each be read by one agent. Say that this uses tokens (roughly one paper's full text per agent). Ask whether to continue, and stop until they answer.
 
 ## 2. Read
@@ -43,6 +43,7 @@ Merge the objects into one and save it with the Write tool as `audits/.cache/quo
 1. `AUDIT verify --in audits/.cache/quotes.json`. This is the only judge of whether a quote exists: act on its result words, not on what the agents said.
 2. `AUDIT report`. It prints `REPORT audits/<date>.md` and the counts.
 3. Show the user: the counts per result (`no supporting quote found`, `no source text`, `quote found`), the bib problems, and the report path. List the rows in `no supporting quote found` with file, line and key.
-4. Remind the user, in one line: `quote found` means the words exist in the source, not that the source supports the sentence, and the audit does not detect selective citing.
+4. Ask whether to delete the cached paper text now with `AUDIT clean` (the report stays).
+5. Remind the user, in one line: `quote found` means the words exist in the source, not that the source supports the sentence, and the audit does not detect selective citing.
 
 Do not edit the paper, the bib or Zotero. To fix what the report shows, the user edits by hand or runs `/revise`. The report and cache stay under `audits/`, which has its own `.gitignore`; `AUDIT clean` deletes the cache.

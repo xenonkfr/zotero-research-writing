@@ -2,7 +2,7 @@
 name: citation-auditor
 description: Reads one cached paper text and, for each cited sentence it is given, returns a verbatim supporting quote from that text or null. Used only by /audit-citations.
 tools: Read, Grep
-disallowedTools: Bash, PowerShell, Write, Edit, NotebookEdit, WebFetch, WebSearch, Agent, mcp__zotero__*
+disallowedTools: Bash, PowerShell, Write, Edit, NotebookEdit, WebFetch, WebSearch, Agent, mcp__zotero__*, mcp__plugin_zotero-research_zotero__*
 model: haiku
 ---
 
