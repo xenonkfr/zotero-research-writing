@@ -840,7 +840,8 @@ def code(text):
 
 
 REPORT_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md")
-AUDIT_LINE = re.compile(r'^<!-- audit section=("(?:[^"\\\n]|\\.)*") fingerprint=([0-9a-f]{12}) -->$', re.M)
+AUDIT_LINE = re.compile(r'^<!-- audit section=("(?:[^"\\\n]|\\.)*") fingerprint=([0-9a-f]{12})'
+                        r'(?: written=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z))? -->$', re.M)
 
 
 def fingerprint(rows, entries):
@@ -852,7 +853,7 @@ def fingerprint(rows, entries):
         h.update(json.dumps(item, ensure_ascii=False).encode("utf-8") + b"\n")
 
     for r in rows:
-        add(["row", r["file"], " ".join(r["sentence"].split()), r["key"]])
+        add(["row", r["file"], " ".join(r["sentence"].split()), r["key"], " ".join(r["location"].split())])
     for key in sorted({r["key"] for r in rows}):
         e = entries.get(key)
         add(["bib", key, "missing"] if e is None else
@@ -860,9 +861,10 @@ def fingerprint(rows, entries):
     return h.hexdigest()[:12]
 
 
-def audit_line(section, fp):
+def audit_line(section, fp, written):
     """Hidden line a later run reads back; '-' is escaped so the comment cannot be closed early."""
-    return f"<!-- audit section={json.dumps(section, ensure_ascii=False).replace('-', chr(92) + 'u002d')} fingerprint={fp} -->"
+    sec = json.dumps(section, ensure_ascii=False).replace("-", chr(92) + "u002d")
+    return f"<!-- audit section={sec} fingerprint={fp} written={written} -->"
 
 
 def latest_report(root, section):
@@ -890,7 +892,7 @@ def latest_report(root, section):
             continue
         if not isinstance(sec, str) or norm_title(sec) != want:
             continue
-        rank = (m.group(1), int(m.group(2) or 1))
+        rank = (a.group(3) or "", m.group(1), int(m.group(2) or 1))  # the write time first: names can be reused
         if best is None or rank > best[0]:
             best = (rank, p, a.group(2))
     return (best[1], best[2]) if best else None
@@ -945,7 +947,7 @@ def write_report(root, rows, meta, bib, results, today, status=None):
     fp = meta.get("fingerprint")
     if fp:
         out += [f"Fingerprint: `{fp}` (changes when a cited sentence or its bib entry changes).", "",
-                audit_line(meta["section"], fp), ""]
+                audit_line(meta["section"], fp, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")), ""]
     out += ["> **Read this first.** `quote found` means the source contains the quoted words. It does "
            "not mean the source supports the sentence: read each quote against its sentence. The "
            "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
@@ -994,12 +996,12 @@ def cmd_rows(args, root, cfg):
     save_json(root, "rows.json", {"meta": meta, "rows": rows})
     for w in warns:
         print("WARN  " + w)
-    if prev:
-        word = "SAME" if prev[1] == meta["fingerprint"] else "CHANGED"
-        print(f"{word}  report={prev[0].relative_to(root).as_posix()}")
+    same = prev and {"report": prev[0].relative_to(root).as_posix(), "same": prev[1] == meta["fingerprint"]}
     if args.json:
-        print(json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1))
+        print(json.dumps({"meta": meta, "rows": rows, "previous": same or None}, ensure_ascii=False, indent=1))
         return
+    if same:
+        print(f"{'SAME' if same['same'] else 'CHANGED'}  report={same['report']}")
     for r in rows:
         print(f"{r['id']}\t{r['file']}:{r['line']}\t{r['key']}\t{r['location'] or '-'}\t{r['sentence']}")
     print(f'COUNT section="{section}" sentences={meta["sentences"]} rows={len(rows)} papers={len(papers)}')
