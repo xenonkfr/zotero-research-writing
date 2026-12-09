@@ -395,5 +395,65 @@ class ZoteroMatch(unittest.TestCase):
         self.assertEqual(ac.fetch_zotero(["bbtKey2020"], {}, Path("."))["bbtKey2020"]["status"], "Zotero not running")
 
 
+class LibraryOrder(unittest.TestCase):
+    """Own library first, title rules, labels, and malformed replies."""
+
+    def setUp(self):
+        orig = ac.zget
+        self.addCleanup(setattr, ac, "zget", orig)
+        self.own = [{"data": {"key": "OWN1", "DOI": "10.1/abc", "title": "Own Paper"}},
+                    {"data": {"key": "OWN2", "title": "A Long Enough Paper Title", "date": "2020"}}]
+        self.group = [{"data": {"key": "GRP1", "citationKey": "smith2020", "title": "Planted"}},
+                      {"data": {"key": "GRP2", "citationKey": "", "extra": "Citation Key: onlyingroup", "title": "G"}}]
+        ac.zget = self.fake
+
+    def fake(self, path, params=None):
+        if path == "/users/0/groups":
+            return [{"id": 77}]
+        if path == "/users/0/items/top":
+            return self.own
+        if path == "/groups/77/items/top":
+            return self.group
+        raise AssertionError(path)
+
+    def test_own_library_doi_beats_group_citation_key(self):
+        found = ac.zotero_items(["smith2020"], {"smith2020": {"fields": {"doi": "10.1/ABC"}}})
+        self.assertEqual(found["smith2020"], ("/users/0", "OWN1", "doi"))
+
+    def test_group_used_only_when_own_library_has_nothing(self):
+        found = ac.zotero_items(["onlyingroup"], {})
+        self.assertEqual(found["onlyingroup"], ("/groups/77", "GRP2", "key"))
+        note = ac.source_note({"matched": "key", "library": "/groups/77"})
+        self.assertEqual(note, "\t(from group library 77)")
+        self.assertEqual(ac.source_note({"matched": "key", "library": "/users/0"}), "")
+
+    def test_title_rules(self):
+        bib = {"short": {"fields": {"title": "Own Paper"}},
+               "wrongyear": {"fields": {"title": "A long enough paper title", "year": "2019"}},
+               "rightyear": {"fields": {"title": "A long enough paper title", "year": "2020"}}}
+        found = ac.zotero_items(list(bib), bib)
+        self.assertNotIn("short", found)
+        self.assertNotIn("wrongyear", found)
+        self.assertEqual(found["rightyear"][1:], ("OWN2", "title"))
+
+    def test_malformed_reply_is_a_status(self):
+        self.own = [{"data": {"key": "OWN1", "citationKey": "k"}}]
+
+        def bad_children(path, params=None):
+            if path.endswith("/children"):
+                return [{"data": None}, {"nodata": 1}, "junk"]
+            return self.fake(path, params)
+        ac.zget = bad_children
+        self.assertEqual(ac.fetch_zotero(["k"], {}, Path("."))["k"]["status"], "unexpected reply from Zotero")
+
+    def test_no_system_proxy(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://proxy.invalid:1", "http_proxy": "http://proxy.invalid:1"}):
+            opener = ac.urllib.request.build_opener(ac.urllib.request.ProxyHandler({}))
+            self.assertFalse([h for h in opener.handlers if getattr(h, "proxies", None)])
+        self.assertFalse([h for h in ac.NO_PROXY.handlers if getattr(h, "proxies", None)])
+
+
 if __name__ == "__main__":
     unittest.main()

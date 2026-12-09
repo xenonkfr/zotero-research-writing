@@ -443,10 +443,13 @@ def load_bibs(root, cfg):
 
 # ---------------------------------------------------------------- Zotero full text
 
+NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def zget(path, params=None):
     url = ZOTERO + path + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(url, headers={"Zotero-API-Version": "3"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with NO_PROXY.open(req, timeout=30) as r:  # localhost only: never through a system proxy
         return json.loads(r.read().decode("utf-8"))
 
 
@@ -478,17 +481,30 @@ def ids_of_item(d):
     return norm_doi(d.get("DOI")), m.group(1) if m else "", norm_plain_title(d.get("title"))
 
 
+MIN_TITLE_WORDS = 4
+
+
+def year_of(text):
+    m = re.search(r"\b(1[89]\d\d|20\d\d)\b", text or "")
+    return m.group(1) if m else ""
+
+
 def zotero_items(keys, bib):
-    """{cite key: (library path, item key, how matched)} for the keys found. An item matches
-    by its citation key, else by the bib entry's DOI, arXiv id or title, in that order.
-    Searches the user library, then each group library."""
+    """{cite key: (library path, item key, how matched)} for the keys found. Your own
+    library is searched before any group library; within a library an item matches by its
+    citation key, else by the bib entry's DOI, arXiv id or title (a title needs at least
+    four words, and the years must agree when both are known)."""
     libs = ["/users/0"]
     try:
         libs += [f"/groups/{g['id']}" for g in zget("/users/0/groups", {"format": "json"})]
     except urllib.error.HTTPError:
         pass
-    index = {"key": {}, "doi": {}, "arxiv": {}, "title": {}}
+    found = {}
     for lib in libs:
+        todo = [k for k in keys if k not in found]
+        if not todo:
+            break
+        index = {"key": {}, "doi": {}, "arxiv": {}, "title": {}}
         start = 0
         while True:
             try:
@@ -496,9 +512,11 @@ def zotero_items(keys, bib):
             except urllib.error.HTTPError:
                 if lib == libs[0]:
                     raise
-                break  # one unreadable group library does not stop the rest
+                batch = []  # one unreadable group library does not stop the rest
             for it in batch:
-                d = it.get("data", {})
+                d = it.get("data") if isinstance(it, dict) else None
+                if not isinstance(d, dict) or not d.get("key"):
+                    continue
                 ck = d.get("citationKey") or ""
                 if not ck:
                     m = re.search(r"^Citation Key:\s*(\S+)", d.get("extra") or "", re.M)
@@ -506,16 +524,24 @@ def zotero_items(keys, bib):
                 doi, arxiv, title = ids_of_item(d)
                 for kind, v in (("key", ck), ("doi", doi), ("arxiv", arxiv), ("title", title)):
                     if v:
-                        index[kind].setdefault(v, (lib, d["key"]))
+                        index[kind].setdefault(v, (d["key"], year_of(d.get("date"))))
             if len(batch) < 100:
                 break
             start += 100
-    found = {}
-    for k in keys:
-        doi, arxiv, title = ids_of_bib(bib.get(k))
-        for kind, v in (("key", k), ("doi", doi), ("arxiv", arxiv), ("title", title)):
-            if v and v in index[kind]:
-                found[k] = (*index[kind][v], kind)
+        for k in todo:
+            entry = bib.get(k)
+            doi, arxiv, title = ids_of_bib(entry)
+            if len(title.split()) < MIN_TITLE_WORDS:
+                title = ""
+            for kind, v in (("key", k), ("doi", doi), ("arxiv", arxiv), ("title", title)):
+                if not v or v not in index[kind]:
+                    continue
+                item, item_year = index[kind][v]
+                f = (entry or {}).get("fields", {})
+                bib_year = year_of(f.get("year") or f.get("date"))
+                if kind == "title" and bib_year and item_year and bib_year != item_year:
+                    continue
+                found[k] = (lib, item, kind)
                 break
     return found
 
@@ -546,7 +572,7 @@ def fetch_zotero(keys, bib, cache):
     status = {}
     try:
         items = zotero_items(keys, bib)
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return {k: {"status": zotero_error(e)} for k in keys}
     for k in keys:
         if k not in items:
@@ -556,15 +582,18 @@ def fetch_zotero(keys, bib, cache):
             status[k] = fetch_one(k, items[k], cache)
         except (urllib.error.URLError, OSError, ValueError) as e:
             status[k] = {"status": zotero_error(e)}
+        except (KeyError, TypeError, AttributeError):
+            status[k] = {"status": "unexpected reply from Zotero"}
     return status
 
 
 def fetch_one(k, match, cache):
     lib, item, how = match
     pdfs = [c["data"]["key"] for c in zget(f"{lib}/items/{item}/children", {"format": "json"})
-            if c.get("data", {}).get("contentType") == "application/pdf"]
+            if isinstance(c.get("data"), dict) and c["data"].get("contentType") == "application/pdf"
+            and c["data"].get("key")]
     if not pdfs:
-        return {"status": "no PDF", "matched": how}
+        return {"status": "no PDF", "matched": how, "library": lib}
     for att in pdfs:
         try:
             ft = zget(f"{lib}/items/{att}/fulltext")
@@ -580,8 +609,8 @@ def fetch_one(k, match, cache):
         ic, tc = ft.get("indexedChars"), ft.get("totalChars")
         truncated = bool((ip and tp and ip < tp) or (ic and tc and ic < tc))
         return {"status": "ok", "file": key_file(k), "truncated": truncated,
-                "pages": f"{ip} of {tp}" if tp else "", "matched": how}
-    return {"status": "no full text", "matched": how}
+                "pages": f"{ip} of {tp}" if tp else "", "matched": how, "library": lib}
+    return {"status": "no full text", "matched": how, "library": lib}
 
 
 def fetch_dir(keys, folder, cache):
@@ -685,7 +714,7 @@ def report_path(root, today):
     return p
 
 
-def write_report(root, rows, meta, bib, results, today):
+def write_report(root, rows, meta, bib, results, today, status=None):
     order = [NOT_FOUND, NO_TEXT, FOUND]
     group = {g: [] for g in order}
     for r in rows:
@@ -711,6 +740,9 @@ def write_report(root, rows, meta, bib, results, today):
             out += [f"### {md(r['file'])}:{r['line']}, `{code(r['key'])}`{loc}", "",
                     f"Sentence ({r['sid']}): {md(r['sentence'], 600)}", "",
                     f"Result: {md(res['result'])}" + (f"; {md(res['note'])}." if res["note"] else ".")]
+            note = source_note((status or {}).get(r["key"], {})).strip()
+            if note:
+                out += ["", f"Source: Zotero item {md(note.strip('()'))}. Check that it is the cited paper."]
             if res["quote"]:
                 if g == FOUND:
                     out += ["", f"> Quote: \u201c{md(res['quote'], QUOTE_CAP)}\u201d"]
@@ -759,6 +791,18 @@ def cmd_bib(args, root, cfg):
     print(f"COUNT bib_problems={len(problems)}")
 
 
+def source_note(s):
+    """'(matched by doi)', '(from group library 123)' or both, for anything but a citation-key
+    match in your own library."""
+    parts = []
+    if s.get("matched") and s["matched"] != "key":
+        parts.append(f"matched by {s['matched']}")
+    lib = s.get("library", "")
+    if lib.startswith("/groups/"):
+        parts.append(f"from group library {lib.split('/')[-1]}")
+    return f"\t({', '.join(parts)})" if parts else ""
+
+
 def cmd_fetch(args, root, cfg):
     rows = load_json(root, "rows.json", "rows")["rows"]
     keys = sorted({r["key"] for r in rows})
@@ -776,8 +820,7 @@ def cmd_fetch(args, root, cfg):
         s = status[k]
         extra = " (truncated: Zotero indexed " + s["pages"] + " pages)" if s.get("truncated") else ""
         path = f"\taudits/.cache/{s['file']}" if s["status"] == "ok" else ""
-        if s.get("matched") and s["matched"] != "key":
-            path += f"\t(matched by {s['matched']})"
+        path += source_note(s)
         print(f"TEXT  {k}\t{s['status']}{extra}{path}")
     ok = sum(1 for s in status.values() if s["status"] == "ok")
     print(f"COUNT papers={len(keys)} with_text={ok}")
@@ -815,10 +858,11 @@ def cmd_report(args, root, cfg):
     data = load_json(root, "rows.json", "rows")
     bib = load_json(root, "bib.json", "bib")
     results = load_json(root, "verify.json", "verify")
+    status = load_json(root, "fetch.json", "fetch")
     today = args.date or datetime.date.today().isoformat()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
         raise Stop("--date must be YYYY-MM-DD")
-    p, counts = write_report(root, data["rows"], data["meta"], bib, results, today)
+    p, counts = write_report(root, data["rows"], data["meta"], bib, results, today, status)
     print(f"REPORT {p.relative_to(root).as_posix()}")
     print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={len(bib)}")
 
