@@ -4,7 +4,7 @@
 Run from inside a project with research.config.json. Standard library only.
 
     audit_citations.py rows   [--section NAME] [--json]
-    audit_citations.py bib
+    audit_citations.py bib    [--online]
     audit_citations.py fetch  [--text-dir DIR]
     audit_citations.py verify --in FILE
     audit_citations.py report
@@ -12,12 +12,19 @@ Run from inside a project with research.config.json. Standard library only.
 
 rows    One row per (cited sentence, key) in the audited section: file, line, sentence,
         key and the location recorded in \\cite[loc]{key} or a % [@key, loc] comment.
-bib     Bib entries cited in those rows that lack required fields for their type.
+bib     Bib entries cited in those rows that lack required fields for their type, or have no row
+        (or no identifier) in bib/bib_verification_log.md. --online also looks up each entry's
+        exact DOI on api.crossref.org and arXiv id on export.arxiv.org and reports a different
+        year, first author or title. Nothing else is sent; without --online nothing is sent.
 fetch   For each cited key, the full text of its PDF from Zotero's own full-text index
         (Zotero desktop, localhost:23119), cached in audits/.cache/. --text-dir loads
         <key>.txt files from a folder instead.
-verify  Reads a JSON file of offered quotes ({"<row id>": "quote" or null}) and checks
-        each quote against the cached source text.
+verify  Reads a JSON file of offered quotes and checks each quote against the cached
+        source text. A row is "quote", null, or {"quote": "...", "uncovered": ["...", ...]}:
+        up to 3 pieces of the cited sentence the quote does not cover, each kept only if its
+        words (3 or more; LaTeX commands, cites and math ignored) are a run of whole words of
+        the sentence, and shown as the sentence's own words. The list form
+        [{"row": ..., "quote": ..., "uncovered": [...]}] is accepted too.
 report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
 clean   Deletes audits/.cache/.
 
@@ -53,6 +60,8 @@ MIN_QUOTE_WORDS = 6
 MIN_PART_WORDS = 3   # each piece of a quote split with ...
 MAX_PARTS = 3
 UNVERIFIED_CAP = 80  # an offered quote that is not in the source is shown only in part
+MAX_UNCOVERED = 3    # pieces of a sentence a found quote does not cover
+PIECE_CAP = 160
 WRAP = 160
 
 FOUND = "quote found"
@@ -64,7 +73,8 @@ SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*
 TEX_CITE = re.compile(r"\\(nocite|[cC]ite[pt]?|citealp|citealt|citeauthor|citeyear|[pP]arencite|[tT]extcite"
                       r"|[aA]utocite|[fF]ootcite|[sS]martcite|supercite)\*?\s*((?:\[[^\]]*\]\s*){0,2})\{([^}]*)\}")
 HEADING = re.compile(r"\\(?:sub)+section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}|\\paragraph\*?\s*\{[^{}]*\}")
-MATH = re.compile(r"\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)", re.S)
+MATH = re.compile(r"(\\[\\$])|\$\$.*?\$\$|\$(?:\\.|[^$\\])*\$|\\\(.*?\\\)|\\\[.*?\\\]"
+                  r"|\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}.*?\\end\{\2\3\}", re.S)  # group 1: \$ or \\, not math
 ABBREV = {"al", "e.g", "i.e", "fig", "figs", "eq", "eqs", "sec", "secs", "tab", "cf", "vs",
           "resp", "approx", "no", "ref", "refs", "ch", "chap", "app", "et", "ca", "viz"}
 
@@ -235,6 +245,8 @@ def mask(text):
     out = list(text)
     for rx in (MATH, TEX_CITE):
         for m in rx.finditer(text):
+            if rx is MATH and m.group(1):
+                continue
             for k in range(m.start(), m.end()):
                 out[k] = "x"
     return "".join(out)
@@ -426,6 +438,15 @@ def missing_fields(entry):
     return out
 
 
+# A parent's title and identifiers belong to the parent (a proceedings, a book), not to the
+# paper: inheriting them would hide a missing title or match the wrong record.
+NOT_INHERITED = {"title", "subtitle", "titleaddon", "shorttitle", "doi", "eprint", "eprinttype",
+                 "archiveprefix", "eprintclass", "primaryclass", "url", "ids", "crossref", "xdata",
+                 "xref", "isbn", "issn", "pages", "note", "howpublished", "addendum"}
+TITLE_TO_BOOKTITLE = {"proceedings", "mvproceedings", "book", "mvbook", "collection", "mvcollection",
+                      "reference", "mvreference"}
+
+
 def load_bibs(root, cfg):
     entries = {}
     for b in cfg["bibs"]:
@@ -433,14 +454,36 @@ def load_bibs(root, cfg):
         if p.is_file():
             for k, v in parse_bib(p.read_text(encoding="utf-8", errors="replace")).items():
                 entries.setdefault(k, {**v, "file": b})
-    for e in entries.values():  # fields inherited through crossref / xdata count as present
-        for ref in ("crossref", "xdata"):
-            parent = entries.get(e["fields"].get(ref, ""))
-            if parent:
+    def parents(key):
+        f = entries[key]["fields"]
+        keys = [f.get("crossref", "").strip()] + [x.strip() for x in f.get("xdata", "").split(",")]
+        return [k for k in keys if k in entries and k != key]
+
+    # Fields inherited through crossref / xdata count as present. Parents are resolved before
+    # their children (no recursion, so a chain of any length works; a loop stops).
+    done = set()
+    for start in entries:
+        stack, onpath = [start], {start}
+        while stack:
+            key = stack[-1]
+            todo = [p for p in parents(key) if p not in done and p not in onpath]
+            if todo:
+                stack.append(todo[0])
+                onpath.add(todo[0])
+                continue
+            stack.pop()
+            onpath.discard(key)
+            if key in done:
+                continue
+            e = entries[key]
+            for pkey in parents(key):
+                parent = entries[pkey]
                 for name, val in parent["fields"].items():
-                    e["fields"].setdefault(name, val)
-                if parent["type"] == "proceedings" and "title" in parent["fields"]:
+                    if name not in NOT_INHERITED:
+                        e["fields"].setdefault(name, val)
+                if parent["type"] in TITLE_TO_BOOKTITLE and "title" in parent["fields"]:
                     e["fields"].setdefault("booktitle", parent["fields"]["title"])
+            done.add(key)
     return entries
 
 
@@ -474,7 +517,8 @@ def ids_of_bib(entry):
     """(DOI, arXiv id, title) of a bib entry, each normalised, '' when absent."""
     f = (entry or {}).get("fields", {})
     m = ARXIV_ID.search(" ".join(f.get(x, "") for x in ("eprint", "url", "doi", "note", "howpublished")))
-    arxiv = m.group(1) if m else (f.get("eprint", "") if re.fullmatch(r"\d{4}\.\d{4,5}", f.get("eprint", "")) else "")
+    bare = re.fullmatch(r"(\d{4}\.\d{4,5})(?:v\d+)?", f.get("eprint", "").strip())
+    arxiv = m.group(1) if m else (bare.group(1) if bare else "")
     return norm_doi(f.get("doi")), arxiv, norm_plain_title(f.get("title"))
 
 
@@ -706,12 +750,82 @@ def quote_in(quote, source_norm):
     return bool(parts)
 
 
+TEX_COMMAND = re.compile(r"\\[a-zA-Z@]+\*?")
+TEX_ESCAPE = re.compile(r"\\([^a-zA-Z@])")
+
+
+def strip_tex(text):
+    """The words of a LaTeX sentence or piece: cite commands, math, commands, braces and ~
+    removed; \\% and the like kept as the character; `` and '' made plain quotes."""
+    t = MATH.sub(lambda m: "$" if m.group(1) == "\\$" else " ", TEX_CITE.sub(" ", text))  # \\ is a line break
+    t = t.replace("``", '"').replace("''", '"')
+    t = TEX_ESCAPE.sub(lambda m: " " if m.group(1).isspace() else m.group(1), t)
+    t = TEX_COMMAND.sub(" ", t)
+    return " ".join(t.replace("{", "").replace("}", "").replace("~", " ").split())
+
+
+def parse_reply(value):
+    """One row of the agent's reply: (quote or None, offered pieces, well formed). A row may be
+    a quote string, null, or {"quote": ..., "uncovered": [...]}."""
+    if value is None:
+        return None, [], True
+    if isinstance(value, str):
+        return value.strip() or None, [], True
+    if isinstance(value, dict):
+        q, u = value.get("quote"), value.get("uncovered")
+        ok = "quote" in value and (q is None or isinstance(q, str)) and (u is None or isinstance(u, list))
+        q = (q.strip() or None) if isinstance(q, str) else None
+        return q, (u if isinstance(u, list) else []), ok
+    return None, [], False
+
+
+def _word_keys(text):
+    """(tokens, [(key, token index)]) for stripped text; a key ignores case, layout and the
+    punctuation around a word. Tokens that are only punctuation get no key."""
+    tokens, keys = text.split(), []
+    for i, w in enumerate(tokens):
+        k = re.sub(r"^\W+|\W+$", "", normalise(w))
+        if k:
+            keys.append((k, i))
+    return tokens, keys
+
+
+def check_uncovered(sentence, pieces, key=None):
+    """Keep the offered pieces that are whole words of the sentence. Returns (kept, not in
+    the sentence, dropped for another reason: not text, under 3 words, citing another
+    paper, repeated or over the limit). A kept piece is the sentence's own words for
+    the matched run (LaTeX stripped), never the text the agent sent."""
+    tokens, sent = _word_keys(strip_tex(sentence))
+    skeys = [k for k, _ in sent]
+    kept, seen, not_in, other = [], set(), 0, 0
+    for p in pieces:
+        if not isinstance(p, str):
+            other += 1
+            continue
+        if key is not None and any(m.group(1) != "nocite" and key not in [k.strip() for k in m.group(3).split(",")]
+                                   for m in TEX_CITE.finditer(p)):
+            other += 1  # a piece that cites another paper is about that paper
+            continue
+        pkeys = [k for k, _ in _word_keys(strip_tex(p))[1]]
+        if len(pkeys) < MIN_PART_WORDS:
+            other += 1
+            continue
+        at = next((i for i in range(len(skeys) - len(pkeys) + 1) if skeys[i:i + len(pkeys)] == pkeys), None)
+        if at is None:
+            not_in += 1
+        elif tuple(pkeys) in seen or len(kept) >= MAX_UNCOVERED:
+            other += 1
+        else:
+            seen.add(tuple(pkeys))
+            kept.append(" ".join(tokens[sent[at][1]:sent[at + len(pkeys) - 1][1] + 1]))
+    return kept, not_in, other
+
+
 def check_quotes(rows, status, quotes, cache):
     results, texts = {}, {}
     for r in rows:
         st = status.get(r["key"], {"status": "not fetched"})
-        q = quotes.get(r["id"])
-        q = q.strip() if isinstance(q, str) else None
+        q, pieces, _ = parse_reply(quotes.get(r["id"]))
         res = {"quote": q or None, "note": ""}
         if st["status"] != "ok":
             res["result"] = f"{NO_TEXT} ({st['status']})"
@@ -734,6 +848,14 @@ def check_quotes(rows, status, quotes, cache):
             else:
                 res["result"] = NOT_FOUND
                 res["note"] = "the offered quote is not in the source"
+        if res["result"] == FOUND and pieces and r.get("sentence"):
+            kept, not_in, other = check_uncovered(r["sentence"], pieces, r.get("key"))
+            if kept:
+                res["uncovered"] = kept
+            if not_in:
+                res["uncovered_not_in_sentence"] = not_in
+            if other:
+                res["uncovered_dropped_other"] = other
         results[r["id"]] = res
     return results
 
@@ -755,6 +877,68 @@ def code(text):
     return " ".join(str(text).replace("`", "'").split())
 
 
+REPORT_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md")
+AUDIT_LINE = re.compile(r'^<!-- audit section=("(?:[^"\\\n]|\\.)*") fingerprint=([0-9a-f]{12})'
+                        r'(?: written=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z))? -->$', re.M)
+
+
+def fingerprint(rows, entries):
+    """12 hex digits over the cited sentences (file, text, key, in order) and their bib entries
+    (sorted by key, fields sorted by name). Line numbers and line endings do not count."""
+    h = hashlib.sha256()
+
+    def add(item):
+        h.update(json.dumps(item, ensure_ascii=False).encode("utf-8") + b"\n")
+
+    for r in rows:
+        add(["row", r["file"], " ".join(r["sentence"].split()), r["key"], " ".join(r["location"].split())])
+    for key in sorted({r["key"] for r in rows}):
+        e = entries.get(key)
+        add(["bib", key, "missing"] if e is None else
+            ["bib", key, e["type"], sorted((n, " ".join(v.split())) for n, v in e["fields"].items())])
+    return h.hexdigest()[:12]
+
+
+def audit_line(section, fp, written):
+    """Hidden line a later run reads back; '-' is escaped so the comment cannot be closed early."""
+    sec = json.dumps(section, ensure_ascii=False).replace("-", chr(92) + "u002d")
+    return f"<!-- audit section={sec} fingerprint={fp} written={written} -->"
+
+
+def latest_report(root, section):
+    """(path, fingerprint) of the newest report for this section that has a fingerprint, or None.
+    Reads only. Newest means the latest write time recorded in the report (a time in the future
+    does not count), then the latest date in the file name, then the highest -N suffix."""
+    d = root / "audits"
+    if not d.is_dir():
+        return None
+    want, best = norm_title(section), None
+    soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    for p in d.iterdir():
+        m = REPORT_NAME.fullmatch(p.name)
+        if not m or p.is_symlink() or not p.is_file():
+            continue
+        try:
+            with p.open(encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4000)
+        except OSError:
+            continue
+        a = AUDIT_LINE.search(head)
+        if not a:
+            continue
+        try:
+            sec = json.loads(a.group(1))
+        except ValueError:
+            continue
+        if not isinstance(sec, str) or norm_title(sec) != want:
+            continue
+        written = a.group(3) if a.group(3) and a.group(3) <= soon else ""
+        rank = (written, m.group(1), int(m.group(2) or 1))  # the write time first: names can be reused
+        if best is None or rank > best[0]:
+            best = (rank, p, a.group(2))
+    return (best[1], best[2]) if best else None
+
+
 def report_path(root, today):
     d = audits_dir(root)
     p = d / f"{today}.md"
@@ -765,6 +949,27 @@ def report_path(root, today):
     return p
 
 
+def uncovered_lines(r, res, keys_of):
+    """Report lines for the parts of a sentence that a found quote does not cover."""
+    out = []
+    if res.get("uncovered"):
+        pieces = "; ".join(f"\u201c{md(p, PIECE_CAP)}\u201d" for p in res["uncovered"])
+        out += ["", f"Not covered by this quote (the model's reading, not a full list): {pieces}."]
+        others = sorted({k for k in keys_of.get(r["sid"], []) if k != r["key"]})
+        if others:
+            names = ", ".join(f"`{code(k)}`" for k in others)
+            out += ["", f"This sentence also cites {names}; parts about it may be backed there."]
+    notes = []
+    if res.get("uncovered_not_in_sentence"):
+        notes.append(f"{res['uncovered_not_in_sentence']} offered piece(s) were not in the sentence")
+    if res.get("uncovered_dropped_other"):
+        notes.append(f"{res['uncovered_dropped_other']} offered piece(s) were dropped (under {MIN_PART_WORDS} words, "
+                     f"citing another paper, repeated or over {MAX_UNCOVERED})")
+    if notes:
+        out += ["", "Pieces: " + "; ".join(notes) + "."]
+    return out
+
+
 def write_report(root, rows, meta, bib, results, today, status=None):
     order = [NOT_FOUND, NO_TEXT, FOUND]
     group = {g: [] for g in order}
@@ -772,23 +977,49 @@ def write_report(root, rows, meta, bib, results, today, status=None):
         res = results.get(r["id"], {"result": NOT_FOUND, "quote": None, "note": "no quote was checked"})
         g = next(g for g in order if res["result"].startswith(g))
         group[g].append((r, res))
+    group[FOUND].sort(key=lambda x: not x[1].get("uncovered"))  # stable: flagged rows first
+    flagged = sum(1 for _, res in group[FOUND] if res.get("uncovered"))
+    keys_of = {}
+    for r in rows:
+        keys_of.setdefault(r["sid"], []).append(r["key"])
     out = [f"# Citation audit, {today}", "",
            f"Section: {md(meta['section'])}. Cited sentences: {meta['sentences']}. "
-           f"Rows: {len(rows)}. Papers: {meta['papers']}.", "",
-           "> **Read this first.** `quote found` means the source contains the quoted words. It does "
+           f"Rows: {len(rows)}. Papers: {meta['papers']}.", ""]
+    fp = meta.get("fingerprint")
+    if fp:
+        out += [f"Fingerprint: `{fp}` (changes when a cited sentence or its bib entry changes).", "",
+                audit_line(meta["section"], fp, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")), ""]
+    out += ["> **Read this first.** `quote found` means the source contains the quoted words. It does "
            "not mean the source supports the sentence: read each quote against its sentence. The "
            "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
+           "One quote may back only one of several claims in a sentence; check every claim. "
            "Quotes were proposed by a model and checked by a script against the PDF's indexed text.",
-           "", f"## Bib entries with missing fields ({len(bib)})", ""]
-    out += [f"- `{code(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in bib] or ["None."]
+           "", f"## Bib entry problems ({sum(1 for b in bib if b.get('kind', 'fields') in BIB_KINDS)})", ""]
+    kinds = [("fields", "Missing from the bib or missing required fields"),
+             ("log", "No row, or no identifier, in bib/bib\\_verification\\_log.md: check where the entry came from"),
+             ("doi", "DOI not in Crossref: check that the DOI opens (one registered elsewhere, e.g. DataCite, is fine)"),
+             ("online", "Different from the Crossref or arXiv record (`--online`)"),
+             ("unchecked", "Not checked online (not counted)")]
+    for kind, title in kinds:
+        these = [b for b in bib if b.get("kind", "fields") == kind]
+        if these:
+            out += [f"{title}:", ""]
+            out += [f"- `{code(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in these]
+            out.append("")
+    notes = [b for b in bib if b.get("kind") == "note"]
+    if notes:
+        out += ["Notes (not counted):", ""] + [f"- {md(b['problem'])}" for b in notes] + [""]
+    if not bib:
+        out.append("None.")
     titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
     for g in order:
-        out += ["", f"## {titles[g]} ({len(group[g])})", ""]
+        extra = f"; {flagged} with parts the quote does not cover" if g == FOUND and flagged else ""
+        out += ["", f"## {titles[g]} ({len(group[g])}{extra})", ""]
         if not group[g]:
             out.append("None.")
         for r, res in group[g]:
             loc = f", recorded location: {md(r['location'])}" if r["location"] else ", no recorded location"
-            out += [f"### {md(r['file'])}:{r['line']}, `{code(r['key'])}`{loc}", "",
+            out += [f"### {r['id']} · {md(r['file'])}:{r['line']}, `{code(r['key'])}`{loc}", "",
                     f"Sentence ({r['sid']}): {md(r['sentence'], 600)}", "",
                     f"Result: {md(res['result'])}" + (f"; {md(res['note'])}." if res["note"] else ".")]
             note = source_note((status or {}).get(r["key"], {})).strip()
@@ -799,10 +1030,14 @@ def write_report(root, rows, meta, bib, results, today, status=None):
                     out += ["", f"> Quote: \u201c{md(res['quote'], QUOTE_CAP)}\u201d"]
                 else:
                     out += ["", f"> Offered quote (not verified): \u201c{md(res['quote'], UNVERIFIED_CAP)}\u201d"]
+            out += uncovered_lines(r, res, keys_of)
             out.append("")
+    result_of = {r["id"]: res["result"] for g in order for r, res in group[g]}
+    out += ["", f"## Index in paper order ({len(rows)})", "", "| Row | Place | Key | Result |", "| --- | --- | --- | --- |"]
+    out += [f"| {r['id']} | {md(r['file'])}:{r['line']} | {md(r['key'])} | {md(result_of[r['id']])} |" for r in rows]
     p = report_path(root, today)
     p.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
-    return p, {g: len(v) for g, v in group.items()}
+    return p, {g: len(v) for g, v in group.items()}, flagged
 
 
 # ---------------------------------------------------------------- commands
@@ -811,35 +1046,442 @@ def cmd_rows(args, root, cfg):
     section = args.section or cfg["audit_section"]
     rows, warns = scan_rows(root, cfg, section)
     papers = sorted({r["key"] for r in rows})
-    meta = {"section": section, "sentences": len({r["sid"] for r in rows}), "papers": len(papers)}
+    meta = {"section": section, "sentences": len({r["sid"] for r in rows}), "papers": len(papers),
+            "fingerprint": fingerprint(rows, load_bibs(root, cfg))}
+    prev = latest_report(root, section)
     save_json(root, "rows.json", {"meta": meta, "rows": rows})
     for w in warns:
         print("WARN  " + w)
+    same = prev and {"report": prev[0].relative_to(root).as_posix(), "same": prev[1] == meta["fingerprint"]}
     if args.json:
-        print(json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1))
+        print(json.dumps({"meta": meta, "rows": rows, "previous": same or None}, ensure_ascii=False, indent=1))
         return
+    if same:
+        print(f"{'SAME' if same['same'] else 'CHANGED'}  report={same['report']}")
     for r in rows:
         print(f"{r['id']}\t{r['file']}:{r['line']}\t{r['key']}\t{r['location'] or '-'}\t{r['sentence']}")
     print(f'COUNT section="{section}" sentences={meta["sentences"]} rows={len(rows)} papers={len(papers)}')
 
 
+LOG_PATH = "bib/bib_verification_log.md"
+
+
+def split_row(line):
+    """Cells of a Markdown table row; '\\|' stays inside a cell."""
+    s = line.strip()
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") and not s.endswith("\\|") else s
+    cells = re.split(r"(?<!\\)\|", s)
+    return [c.strip().replace("\\|", "|") for c in cells]
+
+
+def log_key(cell):
+    m = re.fullmatch(r"\[([^\]]+)\]\([^)]*\)", cell)
+    return (m.group(1) if m else cell).strip().strip("`").strip()
+
+
+def read_log(root):
+    """{key: identifier} from every table in the verification log with Key and Identifier
+    columns, or None when there is no log."""
+    p = root / LOG_PATH
+    if not p.is_file():
+        return None
+    out, cols = {}, None
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.lstrip().startswith("|"):
+            cols = None
+            continue
+        cells = split_row(line)
+        low = [c.casefold() for c in cells]
+        if "key" in low and any("identifier" in c for c in low):
+            cols = (low.index("key"), next(i for i, c in enumerate(low) if "identifier" in c))
+            continue
+        if cols is None or all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+            continue
+        k = log_key(cells[cols[0]]) if cols[0] < len(cells) else ""
+        if k:
+            ident = cells[cols[1]].strip() if cols[1] < len(cells) else ""
+            out[k] = "" if ident.casefold() in ("-", "\u2013", "\u2014", "n/a", "na", "none", "tbd", "?") else ident
+    return out
+
+
+# ---------------------------------------------------------------- online checks (--online)
+
+def plugin_version():
+    try:
+        v = json.loads((Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json")
+                       .read_text(encoding="utf-8")).get("version")
+        return v if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", v) else "unknown"
+    except (OSError, ValueError):
+        return "unknown"
+
+
+USER_AGENT = f"zotero-research-writing/{plugin_version()} (+https://github.com/xenonkfr/zotero-research-writing)"
+CROSSREF = "https://api.crossref.org/works/"
+ARXIV_API = "https://export.arxiv.org/api/query"
+ONLINE_BUDGET = 90.0
+REQUEST_TIMEOUT = 20
+MAX_BODY = 5 * 1024 * 1024
+ARXIV_BATCH = 50
+SHOW_CAP = 120
+LETTERS = {"\u00df": "ss", "\u00f8": "o", "\u0142": "l", "\u00e6": "ae", "\u0153": "oe", "\u0111": "d",
+           "\u00f0": "d", "\u00fe": "th", "\u0131": "i"}
+TEX_LETTERS = {"ss": "ss", "o": "o", "O": "o", "l": "l", "L": "l", "ae": "ae", "AE": "ae", "oe": "oe",
+               "OE": "oe", "aa": "a", "AA": "a", "i": "i", "j": "j"}
+
+
+def fold(text):
+    """Lower-case ASCII words: LaTeX accents and special letters and Unicode accents removed."""
+    t = re.sub(r"\\(?:[`'^\"~=.]|[uvHtcdbkr](?![A-Za-z]))\s*\{?\s*([A-Za-z])\s*\}?", r"\1", (text or "")[:2000])
+    t = re.sub(r"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L|i|j)(?![A-Za-z])", lambda m: TEX_LETTERS[m.group(1)], t)
+    t = re.sub(r"\\[a-zA-Z]+\*?", " ", t).replace("{", "").replace("}", "")
+    t = "".join(LETTERS.get(c, c) for c in t.casefold())
+    t = unicodedata.normalize("NFKD", t)
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", t)
+
+
+def shown(text):
+    """Fetched text as data: control characters removed, one line, capped."""
+    t = " ".join("".join(c if c.isprintable() else " " for c in str(text or "")).split())
+    return t if len(t) <= SHOW_CAP else t[:SHOW_CAP].rstrip() + "\u2026"
+
+
+def bib_doi(entry):
+    raw = re.sub(r"\\([_&%#$])", r"\1", entry["fields"].get("doi", "")).replace("{", "").replace("}", "")
+    return norm_doi(raw)
+
+
+def first_author(entry):
+    """(name, is_organisation) of the bib entry's first author, ('', False) if none."""
+    a = entry["fields"].get("author", "").strip()
+    if not a:
+        return "", False
+    first = re.split(r"\s+and\s+", a, maxsplit=1)[0].strip()
+    org = first.startswith("{") and first.endswith("}") and first.count("{") == 1
+    return first, org
+
+
+class Blocked(Exception):
+    pass
+
+
+class SameHostRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to the same scheme, host and port, so a lookup never goes anywhere else."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        def where(u):
+            p = urllib.parse.urlsplit(u)
+            return p.scheme, p.hostname, p.port
+        if where(newurl) != where(req.full_url):
+            raise urllib.error.HTTPError(newurl, code, "redirect to another host", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def http_get(url, accept):
+    """The body of one GET, at most MAX_BODY bytes, read within twice the request timeout."""
+    import time
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+    start, chunks, size = time.monotonic(), [], 0
+    with urllib.request.build_opener(SameHostRedirects).open(req, timeout=REQUEST_TIMEOUT) as r:
+        read = getattr(r, "read1", r.read)  # read1 returns what has arrived, so a slow server can't stall a read
+        while True:
+            chunk = read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise ValueError("response too large")
+            if time.monotonic() - start > 2 * REQUEST_TIMEOUT:
+                raise ValueError("answer too slow")
+    return b"".join(chunks)
+
+
+def plain(text):
+    """Crossref title text without HTML or MathML tags and entities (CO<sub>2</sub> -> CO2)."""
+    import html
+    return html.unescape(re.sub(r"<[^>]*>", "", text or ""))
+
+
+def crossref_record(doi):
+    if ".." in urllib.parse.unquote(doi).split("/"):
+        return {"kind": "doi", "error": "DOI has a '..' part: check it"}
+    try:
+        data = json.loads(http_get(CROSSREF + urllib.parse.quote(urllib.parse.unquote(doi), safe="/"), "application/json"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {"kind": "doi", "error": f"not in Crossref: check that https://doi.org/{doi} opens "
+                                            "(a DOI registered elsewhere, e.g. DataCite, is fine)"}
+        if e.code in (403, 429, 503):
+            raise Blocked(f"Crossref refused (HTTP {e.code}); try later or from another network")
+        return {"error": f"could not check (HTTP {e.code})"}
+    msg = data.get("message") if isinstance(data, dict) else None
+    if not isinstance(msg, dict):
+        return {"error": "could not check (unexpected answer)"}
+
+    def first(v):
+        return plain(v[0]) if isinstance(v, list) and v and isinstance(v[0], str) else ""
+
+    def year(k):
+        parts = (msg.get(k) or {}).get("date-parts") if isinstance(msg.get(k), dict) else None
+        ok = isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0] and isinstance(parts[0][0], int)
+        return str(parts[0][0]) if ok else ""
+    dates = {k: year(k) for k in ("issued", "published-print", "published-online", "published")}
+    authors = msg.get("author") if isinstance(msg.get("author"), list) else []
+    a0 = authors[0] if authors and isinstance(authors[0], dict) else {}
+    return {"source": f"Crossref, doi {doi}", "title": first(msg.get("title")),
+            "subtitle": first(msg.get("subtitle")), "family": a0.get("family") if isinstance(a0.get("family"), str) else "",
+            "years": {y for y in dates.values() if y},
+            "online_only": bool(dates["published-online"]) and not dates["published-print"]}
+
+
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
+def family_of(name):
+    """The family name in an arXiv author string ("John Smith Jr." -> "Smith")."""
+    words = name.replace(",", " ").split()
+    while len(words) > 1 and words[-1].strip(".").casefold() in NAME_SUFFIXES:
+        words.pop()
+    return words[-1] if words else ""
+
+
+def arxiv_records(ids):
+    """{id: record} for one batch of arXiv ids (versions dropped)."""
+    import xml.etree.ElementTree as ET
+    q = urllib.parse.urlencode({"id_list": ",".join(ids), "max_results": str(len(ids))})
+    try:
+        body = http_get(f"{ARXIV_API}?{q}", "application/atom+xml")
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429, 503):
+            raise Blocked(f"arXiv refused (HTTP {e.code}); try later or from another network")
+        return {i: {"error": f"could not check (HTTP {e.code})"} for i in ids}
+    if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
+        return {i: {"error": "could not check (unexpected answer)"} for i in ids}
+    try:
+        feed = ET.fromstring(body)
+    except ET.ParseError:
+        return {i: {"error": "could not check (unexpected answer)"} for i in ids}
+    out = {}
+    for e in feed.findall(ATOM + "entry"):
+        m = re.search(r"(\d{4}\.\d{4,5})(v\d+)?$", (e.findtext(ATOM + "id") or "").strip())
+        title = " ".join((e.findtext(ATOM + "title") or "").split())
+        if not m or title == "Error":
+            continue
+        name = (e.find(ATOM + "author/" + ATOM + "name") is not None and e.findtext(ATOM + "author/" + ATOM + "name")) or ""
+        out[m.group(1)] = {"source": f"arXiv {m.group(1)}", "title": title, "subtitle": "",
+                           "family": family_of(name),
+                           "years": {y for y in [year_of(e.findtext(ATOM + "published") or "")] if y}}
+    return {i: out.get(i, {"error": "could not check (arXiv returned no record for this id)"}) for i in ids}
+
+
+TITLE_STOP = {"the", "of", "and", "for", "in", "on", "an", "to", "with", "by", "from", "at", "via", "as", "or",
+              "its", "into", "towards", "toward", "using", "is", "are", "be"}
+
+
+def title_terms(text):
+    """Folded title words without one-letter words and small words like 'the' or 'of'."""
+    return [w for w in fold(text) if len(w) > 1 and w not in TITLE_STOP]
+
+
+def term_key(w):
+    """'Models'/'Model' and 'optimisation'/'optimization' compare equal: plural s dropped, first 6 letters."""
+    w = w[:-1] if len(w) > 3 and w.endswith("s") else w
+    return w[:6]
+
+
+def missing_terms(words, other_text):
+    """Words not found in the other title, even inside it with the spaces removed (CO2, Longterm, 3D)."""
+    keys = {term_key(w) for w in title_terms(other_text)}
+    joined = "".join(fold(other_text))
+    return [w for w in words if term_key(w) not in keys and w not in joined]
+
+
+def title_match(bib_title, rec):
+    """False when the bib title has 2 or more words the record's title and subtitle lack, or the
+    record's main title (before any colon) has 2 or more words the bib title lacks."""
+    b = title_terms(bib_title)
+    if not b or not rec["title"]:
+        return True
+    if len(missing_terms(b, f"{rec['title']} {rec['subtitle']}")) >= 2:
+        return False
+    main = rec["title"].split(":", 1)[0]
+    return len(missing_terms(title_terms(main), bib_title)) < 2
+
+
+
+def compare(entry, rec, via_arxiv_bib):
+    """Problems (strings) between a bib entry and a fetched record."""
+    f, probs = entry["fields"], []
+    year = year_of(f.get("year", "")) or year_of(f.get("date", ""))
+    if year and rec["years"] and year not in rec["years"]:
+        note = " (preprint vs published year?)" if via_arxiv_bib or rec["source"].startswith("arXiv") else ""
+        if rec.get("online_only"):
+            note += " (the record has only an online date; the issue year may be later)"
+        probs.append(f"year {year}, record says {', '.join(sorted(rec['years']))}{note}")
+    name, org = first_author(entry)
+    fam = fold(rec["family"])
+    long_fam = {t for t in fam if len(t) > 1}  # one-letter words alone prove nothing either way
+    if name and not org and long_fam and not long_fam & set(fold(name)):
+        probs.append(f"first author \u201c{shown(name)}\u201d, record says \u201c{shown(rec['family'])}\u201d")
+    if not title_match(f.get("title", ""), rec):
+        full = rec["title"] + (f": {rec['subtitle']}" if rec["subtitle"] else "")
+        probs.append(f"title \u201c{shown(f.get('title', ''))}\u201d, record says \u201c{shown(full)}\u201d")
+    return probs
+
+
+def online_checks(keys, entries, clock=None, sleep=None):
+    """[(key, kind, problem)] for cited entries with a DOI or arXiv id, and the number of ids
+    sent. kind is "online" (differs from the record), "doi" (not in Crossref) or "unchecked"."""
+    import time
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    start, found = clock(), []
+    crossref, arxiv = [], []
+    for k in keys:
+        e = entries.get(k)
+        if e is None:
+            continue
+        doi, ax, _ = ids_of_bib(e)
+        doi = bib_doi(e) or doi
+        m = re.fullmatch(r"10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?", doi)
+        if m:
+            arxiv.append((k, m.group(1)))
+        elif doi:
+            crossref.append((k, doi))
+        elif ax:
+            arxiv.append((k, ax))
+        elif re.search(r"arxiv", " ".join(e["fields"].get(x, "") for x in ("eprint", "archiveprefix", "eprinttype", "url", "journal")), re.I):
+            found.append((k, "unchecked", "could not check (old-style or unrecognised arXiv id; only ids like 2101.12345 are looked up)"))
+
+    def result(k, rec, via_arxiv_bib):
+        if "error" in rec:
+            return [(k, rec.get("kind", "unchecked"), rec["error"])]
+        return [(k, "online", f"{rec['source']}: {p}") for p in compare(entries[k], rec, via_arxiv_bib)]
+
+    def over(stopped):
+        return stopped or ("time limit" if clock() - start > ONLINE_BUDGET else None)
+
+    stopped, done, sent_cr, sent_ax = None, {}, set(), set()
+    for k, doi in crossref:
+        if doi in done:
+            found += result(k, done[doi], bool(ids_of_bib(entries[k])[1]))
+            continue
+        stopped = over(stopped)
+        if not stopped and sent_cr:
+            sleep(0.25)  # Crossref's public pool: 5 lookups a second, one at a time
+            stopped = over(stopped)
+        if stopped:
+            found.append((k, "unchecked", f"could not check ({stopped})"))
+            continue
+        if ".." in urllib.parse.unquote(doi).split("/"):
+            found.append((k, "doi", "DOI has a '..' part: check it"))
+            continue
+        sent_cr.add(doi)
+        try:
+            rec = crossref_record(doi)
+        except Blocked as e:
+            stopped = str(e)
+            found.append((k, "unchecked", f"could not check ({stopped})"))
+            continue
+        except Exception as e:  # any network or parsing failure: one entry not checked, the rest go on
+            rec = {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"}
+        done[doi] = rec
+        found += result(k, rec, bool(ids_of_bib(entries[k])[1]))
+    stopped = over(None)
+    keys_of = {}
+    for k, a in arxiv:
+        keys_of.setdefault(a, []).append(k)
+    ids = sorted(keys_of)  # each arXiv id asked once, even when cited under several keys
+    for b in range(0, len(ids), ARXIV_BATCH):
+        batch = ids[b:b + ARXIV_BATCH]
+        stopped = over(stopped)
+        if not stopped and (b or sent_cr):
+            sleep(3)  # arXiv: one request every three seconds
+            stopped = over(stopped)
+        if stopped:
+            found += [(k, "unchecked", f"could not check ({stopped})") for a in batch for k in keys_of[a]]
+            continue
+        sent_ax.update(batch)
+        try:
+            recs = arxiv_records(batch)
+        except Blocked as e:
+            stopped = str(e)
+            found += [(k, "unchecked", f"could not check ({stopped})") for a in batch for k in keys_of[a]]
+            continue
+        except Exception as e:  # any network or parsing failure: this batch not checked, the rest go on
+            recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"} for a in batch}
+        for a in batch:
+            for k in keys_of[a]:
+                found += result(k, recs[a], True)
+    return found, len(sent_cr) + len(sent_ax), len(sent_cr), len(sent_ax)
+
+
+
+BIB_KINDS = ("fields", "log", "doi", "online")  # counted; "unchecked" and "note" are shown but not counted
+
+
 def cmd_bib(args, root, cfg):
     rows = load_json(root, "rows.json", "rows")["rows"]
     entries = load_bibs(root, cfg)
+    keys = sorted({r["key"] for r in rows})
     problems = []
-    for key in sorted({r["key"] for r in rows}):
+
+    def add(key, kind, problem):
+        e = entries.get(key)
+        problems.append({"key": key, "type": "@" + e["type"] if e else "-", "file": e["file"] if e else "-",
+                         "kind": kind, "problem": problem})
+
+    for key in keys:
         e = entries.get(key)
         if e is None:
-            problems.append({"key": key, "type": "-", "file": "-", "problem": "not in any configured bib file"})
+            add(key, "fields", "not in any configured bib file")
             continue
         miss = missing_fields(e)
         if miss:
-            problems.append({"key": key, "type": "@" + e["type"], "file": e["file"],
-                             "problem": "missing " + ", ".join(miss)})
+            add(key, "fields", "missing " + ", ".join(miss))
+    log = read_log(root)
+    if log is None:
+        print(f"WARN  no {LOG_PATH}: cannot check where the cited entries came from")
+        add("-", "note", f"no {LOG_PATH}: where the cited entries came from was not checked")
+    else:
+        log = {k.casefold(): v for k, v in log.items()}  # bib keys are case-insensitive
+        by_cf = {k.casefold(): k for k in entries}
+        logged_files = {entries[by_cf[k]]["file"] for k in log if k in by_cf}
+        unlogged = {}
+        for key in keys:
+            e = entries.get(key)
+            if e is None:
+                continue
+            if e["file"] not in logged_files:
+                unlogged.setdefault(e["file"], []).append(key)
+            elif key.casefold() not in log:
+                add(key, "log", f"no row in {LOG_PATH}")
+            elif not log[key.casefold()]:
+                add(key, "log", f"its row in {LOG_PATH} has no identifier")
+        for f, ks in sorted(unlogged.items()):
+            print(f"WARN  {f}: none of its entries is in {LOG_PATH}, so its {len(ks)} cited entries were not checked against the log")
+            add("-", "note", f"{f}: none of its entries is in {LOG_PATH}; its {len(ks)} cited entries have no log row "
+                             "(origin unknown; --online checks them against Crossref and arXiv)")
+    if args.online:
+        found, sent, n_cr, n_ax = online_checks(keys, entries)
+        for key, kind, problem in found:
+            add(key, kind, problem)
+        print(f"ONLINE sent {n_cr} DOI(s) to api.crossref.org and {n_ax} arXiv id(s) to export.arxiv.org")
     save_json(root, "bib.json", problems)
     for p in problems:
-        print(f"BIB   {p['key']} ({p['type']}, {p['file']}): {p['problem']}")
-    print(f"COUNT bib_problems={len(problems)}")
+        if p["kind"] == "note":
+            print(f"NOTE  {p['problem']}")
+        else:
+            print(f"BIB   {p['key']} ({p['type']}, {p['file']}): {p['problem']}")
+    n = {k: sum(1 for p in problems if p["kind"] == k) for k in BIB_KINDS + ("unchecked",)}
+    counted = sum(n[k] for k in BIB_KINDS)
+    print(f"COUNT bib_problems={counted} fields={n['fields']} log={n['log']} "
+          + (f"doi={n['doi']} online={n['online']} unchecked={n['unchecked']}" if args.online else "online=off"))
+
 
 
 def source_note(s):
@@ -881,6 +1523,9 @@ def cmd_fetch(args, root, cfg):
     print(f"COUNT papers={len(keys)} with_text={ok}")
 
 
+ROW_ID_CAP, UNKNOWN_SHOWN = 20, 10
+
+
 def cmd_verify(args, root, cfg):
     rows = load_json(root, "rows.json", "rows")["rows"]
     status = load_json(root, "fetch.json", "fetch")
@@ -890,23 +1535,33 @@ def cmd_verify(args, root, cfg):
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Stop(f"cannot read quotes from {args.infile}: {e}")
     if isinstance(data, list):
-        data = {str(d.get("row")): d.get("quote") for d in data if isinstance(d, dict) and d.get("row") is not None}
+        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered") if x in d} if "uncovered" in d
+                                    else d.get("quote"))
+                for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
-        raise Stop('quotes file must be a JSON object {"<row id>": "quote" or null}')
+        raise Stop('quotes file must be a JSON object {"<row id>": "quote", null or {"quote": ..., "uncovered": [...]}}')
     known = {r["id"] for r in rows}
     data = {str(k): v for k, v in data.items()}
     unknown = sorted(k for k in data if k not in known)
     results = check_quotes(rows, status, data, root / "audits" / ".cache")
     save_json(root, "verify.json", results)
-    for w in unknown:
-        print(f"WARN  quote for unknown row {w} ignored")
+    for w in unknown[:UNKNOWN_SHOWN]:  # ids come from the agent's reply: capped and escaped
+        print(f"WARN  quote for unknown row {ascii(w[:ROW_ID_CAP])}{'...' if len(w) > ROW_ID_CAP else ''} ignored")
+    if len(unknown) > UNKNOWN_SHOWN:
+        print(f"WARN  quotes for {len(unknown) - UNKNOWN_SHOWN} more unknown rows ignored")
+    for r in rows:
+        if not parse_reply(data.get(r["id"]))[2]:
+            print(f"WARN  reply for row {r['id']} is malformed (want a quote, null or {{\"quote\": ..., \"uncovered\": [...]}}); "
+                  "what could not be read was ignored")
     for r in rows:
         print(f"{r['id']}\t{r['key']}\t{results[r['id']]['result']}")
     counts = {}
     for res in results.values():
         g = next((g for g in (NOT_FOUND, NO_TEXT, FOUND) if res["result"].startswith(g)), res["result"])
         counts[g] = counts.get(g, 0) + 1
-    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NO_TEXT, FOUND)))
+    flagged = sum(1 for res in results.values() if res.get("uncovered"))
+    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NO_TEXT, FOUND))
+          + f" uncovered_rows={flagged}")
 
 
 def cmd_report(args, root, cfg):
@@ -917,9 +1572,10 @@ def cmd_report(args, root, cfg):
     today = args.date or datetime.date.today().isoformat()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
         raise Stop("--date must be YYYY-MM-DD")
-    p, counts = write_report(root, data["rows"], data["meta"], bib, results, today, status)
+    p, counts, flagged = write_report(root, data["rows"], data["meta"], bib, results, today, status)
     print(f"REPORT {p.relative_to(root).as_posix()}")
-    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={len(bib)}")
+    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={sum(1 for b in bib if b.get('kind', 'fields') in BIB_KINDS)}"
+          + f" uncovered_rows={flagged}")
 
 
 def cmd_clean(args, root, cfg):
@@ -935,7 +1591,8 @@ def main(argv=None):
     p = sub.add_parser("rows")
     p.add_argument("--section")
     p.add_argument("--json", action="store_true")
-    sub.add_parser("bib")
+    p = sub.add_parser("bib")
+    p.add_argument("--online", action="store_true")
     p = sub.add_parser("fetch")
     p.add_argument("--text-dir")
     p = sub.add_parser("verify")

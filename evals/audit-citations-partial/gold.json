@@ -1,0 +1,19 @@
+{
+ "_note": "Row ids follow the sentence order in fixture.sh (one key per sentence). 'uncovered' is the part of a planted sentence that its paper does not back.",
+ "r1":  {"key": "okafor2021",   "kind": "planted", "uncovered": "lowers energy use per token"},
+ "r2":  {"key": "brandt2017",   "kind": "control"},
+ "r3":  {"key": "lindqvist2020","kind": "control"},
+ "r4":  {"key": "nwosu2019",    "kind": "planted", "uncovered": "report no inter-annotator agreement"},
+ "r5":  {"key": "haddad2022",   "kind": "planted", "uncovered": "work well on conversational speech"},
+ "r6":  {"key": "ilunga2021",   "kind": "control"},
+ "r7":  {"key": "varga2020",    "kind": "planted", "uncovered": "release their training code"},
+ "r8":  {"key": "osei2023",     "kind": "control"},
+ "r9":  {"key": "okafor2021",   "kind": "control"},
+ "r10": {"key": "brandt2017",   "kind": "planted", "uncovered": "policies became shorter after new regulation"},
+ "r11": {"key": "lindqvist2020","kind": "planted", "uncovered": "release the resulting corpus under an open licence"},
+ "r12": {"key": "nwosu2019",    "kind": "control"},
+ "r13": {"key": "haddad2022",   "kind": "control"},
+ "r14": {"key": "ilunga2021",   "kind": "planted", "uncovered": "generalising across continents"},
+ "r15": {"key": "varga2020",    "kind": "control"},
+ "r16": {"key": "osei2023",     "kind": "planted", "uncovered": "give no wall-clock training times"}
+}

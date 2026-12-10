@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 (2026-12-10)
+
+Changed
+
+- README and NOTICE carry arXiv's requested acknowledgement for use of its API.
+- `/research-init` and `/find-gap` are now user-only (`disable-model-invocation`): Claude no longer starts them on its own. `/add-papers` and `/check-citations` stay model-invocable, because other commands start them as a step. The `find-gap-fires` eval case is removed.
+- `/audit-citations` says, before reading, that Claude Code may ask permission for later script runs once the user has answered, because a skill's pre-approved tools end when the user sends a message. The README says the same.
+- `/audit-citations`: `bib` also flags cited entries with no row, or no identifier, in `bib/bib_verification_log.md`, for bib files that have at least one logged entry (a bib file with none, or a project with no log, gets one note). With `/audit-citations --online` (off by default), it looks up each cited entry's exact DOI on Crossref and arXiv id on arXiv and reports a year, first author or title that differs from the record; only those ids are sent, with a User-Agent giving the plugin's repository name, version and URL (and going through the system proxy if one is set), one request at a time within the services' rate limits (Crossref one DOI per request, arXiv up to 50 ids per request), and no new request starts after about 90 seconds. A DOI that Crossref does not hold is listed separately, to check that it opens; entries that could not be checked, including those with an old-style arXiv id such as `hep-th/9901001`, are listed but not counted; log keys match bib keys whatever their case. The title check catches a different paper or titles that differ by two or more words, not one-word slips. The report's bib section is now "Bib entry problems", grouped by kind, and `bib`'s `COUNT` line gives the count per kind.
+- `/audit-citations`: each report header has a fingerprint of the cited sentences and their bib entries, and `rows` prints `SAME report=...` or `CHANGED report=...` against the latest report for the same section; on `SAME` the command says so before asking whether to read (it still asks). The fingerprint covers each cited sentence's words, file, order, keys and recorded location, and its bib entries; the report also records its UTC write time, used to find the latest report. `rows --json` gives the comparison as `previous`. Row headings start with the row id, and the report ends with an index of all rows in paper order. The guide explains how to record a sign-off with a git commit trailer or tag.
+- `/audit-citations`: one quote may back only one of several claims in a sentence. The agent may now name, next to its quote, up to three verbatim pieces of the cited sentence that the quote does not cover (`{"quote": "...", "uncovered": ["..."]}`; a plain quote or `null` still works). `verify` keeps a piece only if it has three or more words that are a run of whole words of the sentence (LaTeX commands, cites and math ignored), and drops a piece that cites another paper; a kept piece is stored and shown as the sentence's own words. A malformed row gets a WARN. In the report, found rows with such pieces come first in "Quote found", show the pieces as the model's reading, and are counted in the heading; a sentence that cites other papers says so, and dropped pieces are counted. `verify` and `report` print `uncovered_rows=N`. The report's opening note says to check every claim. Result words and report sections are unchanged.
+
+Fixed
+
+- `/audit-citations`: an escaped dollar sign (`\$`) is no longer read as the start of math, so the words between two prices stay in the sentence and in the uncovered pieces. Display math (`\[...\]`, `equation`, `align`, `gather`, `multline`, `eqnarray`) no longer ends a sentence at a full stop inside it.
+- `/audit-citations`: fields inherited through a chain of `crossref` or `xdata` entries now reach the child whatever the order of the entries in the bib file and however long the chain; a loop of references stops; `xdata` may list several entries. A parent's title, identifiers (DOI, arXiv id, URL, ISBN and the like, and the `note`, `howpublished` and `addendum` fields where an arXiv id may sit) and `pages` are no longer inherited, so a paper with no title of its own is reported, and it is never matched or checked online by its proceedings' DOI; a proceedings or book title still counts as the `booktitle`.
+- `/audit-citations`: `verify` prints at most ten unknown row ids from the agent's reply, each cut to 20 characters and escaped.
+- `/audit-citations`: the report's note on dropped pieces says "citing another paper", which is what the script checks.
+
 ## 0.4.0 (2026-12-09)
 
 Added
