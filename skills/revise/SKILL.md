@@ -21,7 +21,8 @@ Follow the `research-rules` skill and `${CLAUDE_PLUGIN_ROOT}/skills/research-rul
 3. The rubric file and `paper-writing.md`.
 4. Every file in `tex`, the files in `bibs`, the `results` file, and the method sources (section 5 of the plan doc and the files in `sources.method`). If `results` is empty or the file is missing, no edit may add or change a number: mark such rows `not_addressed` with the reason "no results file".
 5. `worklog.md`, `decisions.md` and the open-items register (`open-items.md`, or the path in `open_items`), if they exist, and the open-items format file.
-6. Run `git status --short`. If any file this run may change (the tex files, `decisions.md`, `worklog.md`, `open-items.md`) has uncommitted changes, stop and ask the user to commit or stash first. Continue only when they are clean, or when the user explicitly says to go on.
+6. Run `git status --short`. If any file this run may change (the tex files, `decisions.md`, `worklog.md`, the open-items register at `open-items.md` or the path in `open_items`) has uncommitted changes, stop and ask the user to commit or stash first. Continue only when they are clean, or when the user explicitly says to go on.
+7. If the register exists, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"` from the project root now, before any edit, and read its open-item lines. If it calls the register unreadable (not valid UTF-8, no table with ID and State columns, path outside the project), report that and stop before step 2: make no edit to the register, the tex or the worklog until the user has fixed it.
 
 ## 2. Plan before editing
 
@@ -60,7 +61,7 @@ Keep the register as the format file says. For each `not_addressed` row that nee
 - An item an edit settles is set to `closed` with today's date, and its markers are removed.
 - Add a row to `decisions.md` only for a decision the user makes about an item, and name the id in it.
 
-If there is no register, create it from `${CLAUDE_PLUGIN_ROOT}/templates/open-items.md` when the first item is logged. If the checker calls an existing register unreadable, report that and do not rewrite it: ask the user to fix it first. Write the register only at a path inside the project root; if `open_items` points outside it, report that and stop.
+If there is no register, create it from `${CLAUDE_PLUGIN_ROOT}/templates/open-items.md` when the first item is logged. The register was checked in step 1; never edit or rewrite one the check called unreadable. Write the register only at a path inside the project root; if `open_items` points outside it, report that and stop.
 
 ## 4. Write the worklog
 
