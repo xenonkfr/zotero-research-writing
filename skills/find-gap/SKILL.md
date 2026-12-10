@@ -2,6 +2,7 @@
 name: find-gap
 description: Runs a research-gap and prior-work check. Searches the project's Zotero collection first, then the literature, and writes one dated check file to checks/ with a verdict per claim. It never edits the plan, the bib files or Zotero. Use when the user asks to "find a research gap", "check prior work", "is this novel", "has anyone done X", "run a gap check", "search related work", "check novelty claims", or runs /find-gap.
 argument-hint: <topic, or path to a file holding the claims>
+disable-model-invocation: true
 ---
 
 # Find a research gap

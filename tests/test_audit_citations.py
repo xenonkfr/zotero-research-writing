@@ -216,8 +216,11 @@ class EndToEnd(Project):
             "r4": "improves recall on every benchmark",
             "r5": "this sentence is not in the soil chemistry text",
             "r99": "unknown row",
+            "\x1b[2Jr" + "9" * 40: "x",
         })
-        self.assertIn("WARN  quote for unknown row r99 ignored", out)
+        self.assertIn("WARN  quote for unknown row 'r99' ignored", out)
+        self.assertIn("WARN  quote for unknown row '\\x1b[2Jr999999999999999'... ignored", out)
+        self.assertNotIn("\x1b", out)
         self.assertIn("REPORT audits/2026-01-02.md", rep)
         text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
         self.assertIn("does not mean the source supports the sentence", text)
@@ -325,6 +328,38 @@ class MoreBib(Project):
         code, out = run(self.tmp, "bib")
         self.assertIn("bib_problems=0", out)
 
+    def test_crossref_chain_any_order(self):
+        # the child comes first, so its parent must be resolved before the child inherits
+        bib = ("@inproceedings{x, author={A}, title={T}, crossref={mid}}\n"
+               "@inproceedings{mid, crossref={top}}\n"
+               "@proceedings{top, title={Proc of Conf}, year={2020}}\n"
+               "@misc{loop1, crossref={loop2}}\n@misc{loop2, crossref={loop1}}\n")
+        (self.tmp / "refs.bib").write_text(bib, encoding="utf-8")
+        e = ac.load_bibs(self.tmp, {"bibs": ["refs.bib"]})
+        self.assertEqual(e["x"]["fields"]["year"], "2020")
+        self.assertEqual(e["x"]["fields"]["booktitle"], "Proc of Conf")
+        self.assertEqual(e["x"]["fields"]["title"], "T")  # own field wins
+        self.assertEqual(e["mid"]["fields"]["year"], "2020")
+        self.assertNotIn("title", e["mid"]["fields"])  # a parent's title is not the paper's title
+
+    def test_parent_ids_not_inherited_and_xdata_list(self):
+        bib = ("@inproceedings{p, author={A}, crossref={proc}, xdata={pub, place}}\n"
+               "@proceedings{proc, title={Proc}, doi={10.1/proc}, url={https://x.example}, note={arXiv:2101.12345}, year={2021}}\n"
+               "@xdata{pub, publisher={ACM}}\n@xdata{place, location={Paris}}\n")
+        (self.tmp / "refs.bib").write_text(bib, encoding="utf-8")
+        f = ac.load_bibs(self.tmp, {"bibs": ["refs.bib"]})["p"]["fields"]
+        self.assertEqual((f["booktitle"], f["year"], f["publisher"], f["location"]), ("Proc", "2021", "ACM", "Paris"))
+        for name in ("title", "doi", "url", "note"):
+            self.assertNotIn(name, f)
+        self.assertEqual(ac.ids_of_bib({"type": "inproceedings", "fields": f})[:2], ("", ""))
+        self.assertEqual(ac.missing_fields({"type": "inproceedings", "fields": f}), ["title"])
+
+    def test_long_chain(self):
+        n = 3000
+        bib = "".join(f"@misc{{e{i}, crossref={{e{i + 1}}}}}\n" for i in range(n)) + f"@misc{{e{n}, year={{1999}}}}\n"
+        (self.tmp / "refs.bib").write_text(bib, encoding="utf-8")
+        self.assertEqual(ac.load_bibs(self.tmp, {"bibs": ["refs.bib"]})["e0"]["fields"]["year"], "1999")
+
 
 class MoreQuotes(unittest.TestCase):
     ROWS = [{"id": "r1", "key": "k"}]
@@ -368,6 +403,13 @@ class Uncovered(unittest.TestCase):
     def test_strip_tex(self):
         self.assertEqual(ac.strip_tex(self.SENT),
                          'Smith et al. propose alpha beta gating , cut cost by 50% on tasks and report "no measurements" of latency.')
+
+    def test_escaped_dollar_is_not_math(self):
+        self.assertEqual(ac.strip_tex(r"costs \$5 to \$10 per run on $x$ tasks"), "costs $5 to $10 per run on tasks")
+        self.assertEqual(ac.strip_tex(r"a $\$x$ b \\ $y$ c"), "a b \\ c")
+        self.assertEqual(ac.mask(r"cost \$5. Next $a.b$ end."), r"cost \$5. Next xxxxx end.")
+        self.assertEqual(ac.strip_tex(r"show \[ x = 1. \] and \begin{align*} y. \end{align*} here"), "show and here")
+        self.assertEqual(len(ac.sentence_spans(r"Smith shows \[ x = 1. \] This holds. Next one.")), 2)
 
     def test_string_null_and_object_forms(self):
         self.assertEqual(self.check(self.QUOTE)["result"], ac.FOUND)

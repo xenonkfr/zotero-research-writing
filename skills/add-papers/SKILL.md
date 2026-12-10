@@ -14,7 +14,7 @@ Zotero tools are named here in short form. The full tool name is `mcp__plugin_zo
 
 - **IDs, DOIs, URLs**: use them as given.
 - **A `checks/` file**: take the works in its "New prior work" table. Ask the user which to add if there are more than 5.
-- **A search query**: search the Zotero library first (`zotero_semantic_search`), then arXiv/Crossref as in the `find-gap` skill. Show the user a short candidate table (title, year, venue, one line of relevance) and add only the ones they pick.
+- **A search query**: search the Zotero library first (`zotero_semantic_search`), then arXiv and Crossref with the queries in section 3 ("Search the literature") of `${CLAUDE_PLUGIN_ROOT}/skills/find-gap/SKILL.md` (read that file; `/find-gap` is user-only, so do not start it). Show the user a short candidate table (title, year, venue, one line of relevance) and add only the ones they pick.
 
 Read `research.config.json` for the bib files, the Zotero collection (`zotero.collection`, `zotero.collection_key`) and the PDF folder.
 
