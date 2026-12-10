@@ -73,7 +73,8 @@ SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*
 TEX_CITE = re.compile(r"\\(nocite|[cC]ite[pt]?|citealp|citealt|citeauthor|citeyear|[pP]arencite|[tT]extcite"
                       r"|[aA]utocite|[fF]ootcite|[sS]martcite|supercite)\*?\s*((?:\[[^\]]*\]\s*){0,2})\{([^}]*)\}")
 HEADING = re.compile(r"\\(?:sub)+section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}|\\paragraph\*?\s*\{[^{}]*\}")
-MATH = re.compile(r"(\\[\\$])|\$\$.*?\$\$|\$(?:\\.|[^$\\])*\$|\\\(.*?\\\)", re.S)  # group 1: \$ or \\, not math
+MATH = re.compile(r"(\\[\\$])|\$\$.*?\$\$|\$(?:\\.|[^$\\])*\$|\\\(.*?\\\)|\\\[.*?\\\]"
+                  r"|\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}.*?\\end\{\2\3\}", re.S)  # group 1: \$ or \\, not math
 ABBREV = {"al", "e.g", "i.e", "fig", "figs", "eq", "eqs", "sec", "secs", "tab", "cf", "vs",
           "resp", "approx", "no", "ref", "refs", "ch", "chap", "app", "et", "ca", "viz"}
 
@@ -437,6 +438,15 @@ def missing_fields(entry):
     return out
 
 
+# A parent's title and identifiers belong to the parent (a proceedings, a book), not to the
+# paper: inheriting them would hide a missing title or match the wrong record.
+NOT_INHERITED = {"title", "subtitle", "titleaddon", "shorttitle", "doi", "eprint", "eprinttype",
+                 "archiveprefix", "eprintclass", "primaryclass", "url", "ids", "crossref", "xdata",
+                 "xref", "isbn", "issn", "pages"}
+TITLE_TO_BOOKTITLE = {"proceedings", "mvproceedings", "book", "mvbook", "collection", "mvcollection",
+                      "reference", "mvreference"}
+
+
 def load_bibs(root, cfg):
     entries = {}
     for b in cfg["bibs"]:
@@ -444,27 +454,36 @@ def load_bibs(root, cfg):
         if p.is_file():
             for k, v in parse_bib(p.read_text(encoding="utf-8", errors="replace")).items():
                 entries.setdefault(k, {**v, "file": b})
+    def parents(key):
+        f = entries[key]["fields"]
+        keys = [f.get("crossref", "").strip()] + [x.strip() for x in f.get("xdata", "").split(",")]
+        return [k for k in keys if k in entries and k != key]
+
+    # Fields inherited through crossref / xdata count as present. Parents are resolved before
+    # their children (no recursion, so a chain of any length works; a loop stops).
     done = set()
-
-    def inherit(key, path):
-        """Fields inherited through crossref / xdata count as present. A parent is resolved
-        before its child, so a chain of any depth passes its fields down; a loop stops."""
-        if key in done:
-            return
-        e = entries[key]
-        for ref in ("crossref", "xdata"):
-            pkey = e["fields"].get(ref, "")
-            parent = entries.get(pkey)
-            if parent and pkey not in path:
-                inherit(pkey, path | {key})
+    for start in entries:
+        stack, onpath = [start], {start}
+        while stack:
+            key = stack[-1]
+            todo = [p for p in parents(key) if p not in done and p not in onpath]
+            if todo:
+                stack.append(todo[0])
+                onpath.add(todo[0])
+                continue
+            stack.pop()
+            onpath.discard(key)
+            if key in done:
+                continue
+            e = entries[key]
+            for pkey in parents(key):
+                parent = entries[pkey]
                 for name, val in parent["fields"].items():
-                    e["fields"].setdefault(name, val)
-                if parent["type"] == "proceedings" and "title" in parent["fields"]:
+                    if name not in NOT_INHERITED:
+                        e["fields"].setdefault(name, val)
+                if parent["type"] in TITLE_TO_BOOKTITLE and "title" in parent["fields"]:
                     e["fields"].setdefault("booktitle", parent["fields"]["title"])
-        done.add(key)
-
-    for k in entries:
-        inherit(k, frozenset())
+            done.add(key)
     return entries
 
 

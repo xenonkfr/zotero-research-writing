@@ -1,6 +1,6 @@
 # Eval suite
 
-Two smoke cases check that the model-invocable skills start on the requests they are meant for. A fourth, `audit-citations-runs`, runs `/audit-citations` on a synthetic paper with source texts from a folder (`--text-dir`), and checks that the report is written and that no Zotero tool is called. The Zotero MCP server is mocked (`mocks/zotero/`), so no Zotero and no API key are needed. `mocks/zotero/_tools.json` holds the tool schemas as [zotero-mcp-server](https://github.com/54yyyu/zotero-mcp) 0.17.5 lists them (MIT; see `NOTICE`).
+Two smoke cases check that the model-invocable skills start on the requests they are meant for. A third, `audit-citations-runs`, runs `/audit-citations` on a synthetic paper with source texts from a folder (`--text-dir`), and checks that the report is written and that no Zotero tool is called. The Zotero MCP server is mocked (`mocks/zotero/`), so no Zotero and no API key are needed. `mocks/zotero/_tools.json` holds the tool schemas as [zotero-mcp-server](https://github.com/54yyyu/zotero-mcp) 0.17.5 lists them (MIT; see `NOTICE`).
 
 Run from the plugin root:
 

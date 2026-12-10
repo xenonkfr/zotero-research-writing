@@ -340,6 +340,24 @@ class MoreBib(Project):
         self.assertEqual(e["x"]["fields"]["booktitle"], "Proc of Conf")
         self.assertEqual(e["x"]["fields"]["title"], "T")  # own field wins
         self.assertEqual(e["mid"]["fields"]["year"], "2020")
+        self.assertNotIn("title", e["mid"]["fields"])  # a parent's title is not the paper's title
+
+    def test_parent_ids_not_inherited_and_xdata_list(self):
+        bib = ("@inproceedings{p, author={A}, crossref={proc}, xdata={pub, place}}\n"
+               "@proceedings{proc, title={Proc}, doi={10.1/proc}, url={https://x.example}, year={2021}}\n"
+               "@xdata{pub, publisher={ACM}}\n@xdata{place, location={Paris}}\n")
+        (self.tmp / "refs.bib").write_text(bib, encoding="utf-8")
+        f = ac.load_bibs(self.tmp, {"bibs": ["refs.bib"]})["p"]["fields"]
+        self.assertEqual((f["booktitle"], f["year"], f["publisher"], f["location"]), ("Proc", "2021", "ACM", "Paris"))
+        for name in ("title", "doi", "url"):
+            self.assertNotIn(name, f)
+        self.assertEqual(ac.missing_fields({"type": "inproceedings", "fields": f}), ["title"])
+
+    def test_long_chain(self):
+        n = 3000
+        bib = "".join(f"@misc{{e{i}, crossref={{e{i + 1}}}}}\n" for i in range(n)) + f"@misc{{e{n}, year={{1999}}}}\n"
+        (self.tmp / "refs.bib").write_text(bib, encoding="utf-8")
+        self.assertEqual(ac.load_bibs(self.tmp, {"bibs": ["refs.bib"]})["e0"]["fields"]["year"], "1999")
 
 
 class MoreQuotes(unittest.TestCase):
@@ -389,6 +407,8 @@ class Uncovered(unittest.TestCase):
         self.assertEqual(ac.strip_tex(r"costs \$5 to \$10 per run on $x$ tasks"), "costs $5 to $10 per run on tasks")
         self.assertEqual(ac.strip_tex(r"a $\$x$ b \\ $y$ c"), "a b \\ c")
         self.assertEqual(ac.mask(r"cost \$5. Next $a.b$ end."), r"cost \$5. Next xxxxx end.")
+        self.assertEqual(ac.strip_tex(r"show \[ x = 1. \] and \begin{align*} y. \end{align*} here"), "show and here")
+        self.assertEqual(len(ac.sentence_spans(r"Smith shows \[ x = 1. \] This holds. Next one.")), 2)
 
     def test_string_null_and_object_forms(self):
         self.assertEqual(self.check(self.QUOTE)["result"], ac.FOUND)
