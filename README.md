@@ -165,7 +165,7 @@ Facts come only from sources opened in the session. Bib entries are built from f
 
 MIT (`LICENSE`), except the files adapted from PaperOrchestra, which are under Apache-2.0 (`LICENSE-APACHE`). `NOTICE` lists the third-party work.
 
-This plugin is an independent project. It is not affiliated with or endorsed by Google, the PaperOrchestra or AgentReview authors, the Zotero project, Crossref or arXiv.
+This plugin is an independent project. It is not affiliated with or endorsed by Google, the PaperOrchestra or AgentReview authors, the Zotero project, Crossref or arXiv. Thank you to arXiv for use of its open access interoperability.
 
 Files adapted from Google's [PaperOrchestra](https://github.com/google-research/paper-orchestra) (Copyright 2026 Google LLC, Apache-2.0), each with its source file in that repo. Every one carries a header that names the source and says it was modified:
 
