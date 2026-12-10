@@ -344,13 +344,14 @@ class MoreBib(Project):
 
     def test_parent_ids_not_inherited_and_xdata_list(self):
         bib = ("@inproceedings{p, author={A}, crossref={proc}, xdata={pub, place}}\n"
-               "@proceedings{proc, title={Proc}, doi={10.1/proc}, url={https://x.example}, year={2021}}\n"
+               "@proceedings{proc, title={Proc}, doi={10.1/proc}, url={https://x.example}, note={arXiv:2101.12345}, year={2021}}\n"
                "@xdata{pub, publisher={ACM}}\n@xdata{place, location={Paris}}\n")
         (self.tmp / "refs.bib").write_text(bib, encoding="utf-8")
         f = ac.load_bibs(self.tmp, {"bibs": ["refs.bib"]})["p"]["fields"]
         self.assertEqual((f["booktitle"], f["year"], f["publisher"], f["location"]), ("Proc", "2021", "ACM", "Paris"))
-        for name in ("title", "doi", "url"):
+        for name in ("title", "doi", "url", "note"):
             self.assertNotIn(name, f)
+        self.assertEqual(ac.ids_of_bib({"type": "inproceedings", "fields": f})[:2], ("", ""))
         self.assertEqual(ac.missing_fields({"type": "inproceedings", "fields": f}), ["title"])
 
     def test_long_chain(self):

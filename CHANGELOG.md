@@ -13,7 +13,7 @@ Changed
 Fixed
 
 - `/audit-citations`: an escaped dollar sign (`\$`) is no longer read as the start of math, so the words between two prices stay in the sentence and in the uncovered pieces. Display math (`\[...\]`, `equation`, `align`, `gather`, `multline`, `eqnarray`) no longer ends a sentence at a full stop inside it.
-- `/audit-citations`: fields inherited through a chain of `crossref` or `xdata` entries now reach the child whatever the order of the entries in the bib file and however long the chain; a loop of references stops; `xdata` may list several entries. A parent's title and identifiers (DOI, arXiv id, URL, ISBN and the like) are no longer inherited, so a paper with no title of its own is reported, and it is never matched or checked online by its proceedings' DOI; a proceedings or book title still counts as the `booktitle`.
+- `/audit-citations`: fields inherited through a chain of `crossref` or `xdata` entries now reach the child whatever the order of the entries in the bib file and however long the chain; a loop of references stops; `xdata` may list several entries. A parent's title, identifiers (DOI, arXiv id, URL, ISBN and the like, and the `note`, `howpublished` and `addendum` fields where an arXiv id may sit) and `pages` are no longer inherited, so a paper with no title of its own is reported, and it is never matched or checked online by its proceedings' DOI; a proceedings or book title still counts as the `booktitle`.
 - `/audit-citations`: `verify` prints at most ten unknown row ids from the agent's reply, each cut to 20 characters and escaped.
 - `/audit-citations`: the report's note on dropped pieces says "citing another paper", which is what the script checks.
 

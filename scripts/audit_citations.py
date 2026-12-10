@@ -442,7 +442,7 @@ def missing_fields(entry):
 # paper: inheriting them would hide a missing title or match the wrong record.
 NOT_INHERITED = {"title", "subtitle", "titleaddon", "shorttitle", "doi", "eprint", "eprinttype",
                  "archiveprefix", "eprintclass", "primaryclass", "url", "ids", "crossref", "xdata",
-                 "xref", "isbn", "issn", "pages"}
+                 "xref", "isbn", "issn", "pages", "note", "howpublished", "addendum"}
 TITLE_TO_BOOKTITLE = {"proceedings", "mvproceedings", "book", "mvbook", "collection", "mvcollection",
                       "reference", "mvreference"}
 
