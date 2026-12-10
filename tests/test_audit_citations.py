@@ -800,6 +800,8 @@ Some text between tables.
 | Identifier | Key |
 |:---|---:|
 | arXiv:2401.00001 | gamma2019 |
+| N/A | delta2018 |
+| None | eps2017 |
 """
 
     def test_read_log(self):
@@ -807,7 +809,8 @@ Some text between tables.
         (self.tmp / "bib").mkdir()
         (self.tmp / "bib" / "bib_verification_log.md").write_text(self.LOG, encoding="utf-8")
         self.assertEqual(ac.read_log(self.tmp),
-                         {"alpha2020": "doi:10.5555/alpha", "beta2021": "", "gamma2019": "arXiv:2401.00001"})
+                         {"alpha2020": "doi:10.5555/alpha", "beta2021": "", "gamma2019": "arXiv:2401.00001",
+                          "delta2018": "", "eps2017": ""})
 
     def test_bib_command_flags_untraced_entries(self):
         shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
@@ -896,6 +899,9 @@ class Compare(unittest.TestCase):
         self.assertTrue(self.title_ok("Sparse Gating Halves the Routing Costs of Big Mixture Models in Practice", base))  # 1-word slip
 
     def test_title_no_false_flags(self):
+        self.assertTrue(self.title_ok("\\textbf{Deep} \\textsc{Residual} Learning for \\emph{Image} Recognition",
+                                      "Deep Residual Learning for Image Recognition"))
+        self.assertEqual(ac.fold("M\\\"uller \\u{a} \\v c"), ["muller", "a", "c"])
         self.assertTrue(self.title_ok("Sparse Gating: A Study of Routing", "Sparse Gating", "A Study of Routing"))
         self.assertTrue(self.title_ok("Sparse Gating", "Sparse Gating", "A Study of Routing"))
         self.assertTrue(self.title_ok("Reducing {CO$_2$} Emissions of Long-Term Training in 3D",
@@ -978,6 +984,43 @@ class Online(unittest.TestCase):
             "published-online": {"date-parts": [[2025, 12, 26]]}, "issued": {"date-parts": [[2025, 12, 26]]}}}).encode()}
         r = ac.crossref_record("10.5555/a")
         self.assertEqual((r["title"], r["years"], r["online_only"]), ("Sparse Gating & Routing", {"2025"}, True))
+
+    def test_budget_stops_without_sleeping(self):
+        slept = []
+        def clock():
+            return self.t[0]
+        def sleep(x):
+            slept.append(x)
+            self.t[0] += x
+        self.answers = {ac.CROSSREF: self.crossref()}
+        entries = {f"k{i:03}": entry(doi=f"10.5555/{i}", title="Sparse Gating for Large Models", year="2020") for i in range(200)}
+        orig = ac.crossref_record
+        def slow(doi):
+            self.t[0] += 10
+            return orig(doi)
+        ac.crossref_record = slow
+        self.addCleanup(setattr, ac, "crossref_record", orig)
+        found, sent, n_cr, n_ax = ac.online_checks(sorted(entries), entries, clock=clock, sleep=sleep)
+        self.assertLessEqual(len(slept), sent)
+        self.assertLess(self.t[0], ac.ONLINE_BUDGET + 15)
+        self.assertEqual(n_cr, sent)
+        self.assertEqual(sum(1 for f in found if f[1] == "unchecked"), 200 - sent)
+
+    def test_sent_counts_unique_ids_actually_sent(self):
+        self.answers = {ac.CROSSREF: self.crossref()}
+        entries = {k: entry(doi="10.5555/same", title="Sparse Gating for Large Models", year="2020") for k in "ab"}
+        found, sent, n_cr, n_ax = self.run_checks(entries)
+        self.assertEqual((sent, n_cr, n_ax, found), (1, 1, 0, []))
+        self.assertEqual(sum(1 for c in self.calls if c.startswith(ac.CROSSREF)), 1)
+
+    def test_versioned_and_encoded_ids(self):
+        self.answers = {ac.CROSSREF: self.crossref(), ac.ARXIV_API: ARXIV_FEED}
+        self.assertEqual(ac.ids_of_bib(entry(eprint="2401.00001v2"))[1], "2401.00001")
+        entries = {"b": entry(doi="10.48550/arXiv.2401.00001v3", title="X"),
+                   "c": entry(doi="10.5555/a%28b%29", title="Sparse Gating for Large Models", year="2020")}
+        found, sent, n_cr, n_ax = self.run_checks(entries)
+        self.assertEqual((n_cr, n_ax), (1, 1))
+        self.assertIn(ac.CROSSREF + "10.5555/a%28b%29", self.calls)
 
     def test_blocked_stops_further_requests(self):
         self.answers = {ac.CROSSREF: urllib.error.HTTPError("u", 429, "slow", {}, None)}

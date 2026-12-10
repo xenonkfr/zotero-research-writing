@@ -483,7 +483,8 @@ def ids_of_bib(entry):
     """(DOI, arXiv id, title) of a bib entry, each normalised, '' when absent."""
     f = (entry or {}).get("fields", {})
     m = ARXIV_ID.search(" ".join(f.get(x, "") for x in ("eprint", "url", "doi", "note", "howpublished")))
-    arxiv = m.group(1) if m else (f.get("eprint", "") if re.fullmatch(r"\d{4}\.\d{4,5}", f.get("eprint", "")) else "")
+    bare = re.fullmatch(r"(\d{4}\.\d{4,5})(?:v\d+)?", f.get("eprint", "").strip())
+    arxiv = m.group(1) if m else (bare.group(1) if bare else "")
     return norm_doi(f.get("doi")), arxiv, norm_plain_title(f.get("title"))
 
 
@@ -1066,7 +1067,7 @@ def read_log(root):
         k = log_key(cells[cols[0]]) if cols[0] < len(cells) else ""
         if k:
             ident = cells[cols[1]].strip() if cols[1] < len(cells) else ""
-            out[k] = "" if ident in ("-", "\u2014", "n/a") else ident
+            out[k] = "" if ident.casefold() in ("-", "\u2013", "\u2014", "n/a", "na", "none", "tbd", "?") else ident
     return out
 
 
@@ -1097,7 +1098,7 @@ TEX_LETTERS = {"ss": "ss", "o": "o", "O": "o", "l": "l", "L": "l", "ae": "ae", "
 
 def fold(text):
     """Lower-case ASCII words: LaTeX accents and special letters and Unicode accents removed."""
-    t = re.sub(r"\\[`'^\"~=.uvHtcdbkr]\s*\{?\s*([A-Za-z])\s*\}?", r"\1", (text or "")[:2000])
+    t = re.sub(r"\\(?:[`'^\"~=.]|[uvHtcdbkr](?![A-Za-z]))\s*\{?\s*([A-Za-z])\s*\}?", r"\1", (text or "")[:2000])
     t = re.sub(r"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L|i|j)(?![A-Za-z])", lambda m: TEX_LETTERS[m.group(1)], t)
     t = re.sub(r"\\[a-zA-Z]+\*?", " ", t).replace("{", "").replace("}", "")
     t = "".join(LETTERS.get(c, c) for c in t.casefold())
@@ -1165,10 +1166,10 @@ def plain(text):
 
 
 def crossref_record(doi):
-    if ".." in doi.split("/"):
+    if ".." in urllib.parse.unquote(doi).split("/"):
         return {"kind": "doi", "error": "DOI has a '..' part: check it"}
     try:
-        data = json.loads(http_get(CROSSREF + urllib.parse.quote(doi, safe="/"), "application/json"))
+        data = json.loads(http_get(CROSSREF + urllib.parse.quote(urllib.parse.unquote(doi), safe="/"), "application/json"))
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return {"kind": "doi", "error": f"not in Crossref: check that https://doi.org/{doi} opens "
@@ -1288,7 +1289,7 @@ def online_checks(keys, entries, clock=None, sleep=None):
     sent. kind is "online" (differs from the record), "doi" (not in Crossref) or "unchecked"."""
     import time
     clock, sleep = clock or time.monotonic, sleep or time.sleep
-    start, found, sent = clock(), [], 0
+    start, found = clock(), []
     crossref, arxiv = [], []
     for k in keys:
         e = entries.get(k)
@@ -1296,7 +1297,7 @@ def online_checks(keys, entries, clock=None, sleep=None):
             continue
         doi, ax, _ = ids_of_bib(e)
         doi = bib_doi(e) or doi
-        m = re.fullmatch(r"10\.48550/arxiv\.(\d{4}\.\d{4,5})", doi)
+        m = re.fullmatch(r"10\.48550/arxiv\.(\d{4}\.\d{4,5})(?:v\d+)?", doi)
         if m:
             arxiv.append((k, m.group(1)))
         elif doi:
@@ -1309,14 +1310,22 @@ def online_checks(keys, entries, clock=None, sleep=None):
             return [(k, rec.get("kind", "unchecked"), rec["error"])]
         return [(k, "online", f"{rec['source']}: {p}") for p in compare(entries[k], rec, via_arxiv_bib)]
 
-    stopped = None
-    for i, (k, doi) in enumerate(crossref):
-        if i and not stopped:
-            sleep(0.25)  # Crossref's public pool: 5 lookups a second, one at a time
-        if stopped or clock() - start > ONLINE_BUDGET:
-            found.append((k, "unchecked", f"could not check ({stopped or 'time limit'})"))
+    def over(stopped):
+        return stopped or ("time limit" if clock() - start > ONLINE_BUDGET else None)
+
+    stopped, done, sent_cr, sent_ax = None, {}, set(), set()
+    for k, doi in crossref:
+        if doi in done:
+            found += result(k, done[doi], bool(ids_of_bib(entries[k])[1]))
             continue
-        sent += 1
+        stopped = over(stopped)
+        if not stopped and sent_cr:
+            sleep(0.25)  # Crossref's public pool: 5 lookups a second, one at a time
+            stopped = over(stopped)
+        if stopped:
+            found.append((k, "unchecked", f"could not check ({stopped})"))
+            continue
+        sent_cr.add(doi)
         try:
             rec = crossref_record(doi)
         except Blocked as e:
@@ -1325,16 +1334,19 @@ def online_checks(keys, entries, clock=None, sleep=None):
             continue
         except Exception as e:  # any network or parsing failure: one entry not checked, the rest go on
             rec = {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"}
+        done[doi] = rec
         found += result(k, rec, bool(ids_of_bib(entries[k])[1]))
-    stopped = None
+    stopped = over(None)
     for b in range(0, len(arxiv), ARXIV_BATCH):
         batch = arxiv[b:b + ARXIV_BATCH]
-        if (b or crossref) and not stopped:
+        stopped = over(stopped)
+        if not stopped and (b or sent_cr):
             sleep(3)  # arXiv: one request every three seconds
-        if stopped or clock() - start > ONLINE_BUDGET:
-            found += [(k, "unchecked", f"could not check ({stopped or 'time limit'})") for k, _ in batch]
+            stopped = over(stopped)
+        if stopped:
+            found += [(k, "unchecked", f"could not check ({stopped})") for k, _ in batch]
             continue
-        sent += len(batch)
+        sent_ax.update(a for _, a in batch)
         try:
             recs = arxiv_records(sorted({a for _, a in batch}))
         except Blocked as e:
@@ -1345,7 +1357,7 @@ def online_checks(keys, entries, clock=None, sleep=None):
             recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"} for _, a in batch}
         for k, a in batch:
             found += result(k, recs[a], True)
-    return found, sent, len(crossref), len(arxiv)
+    return found, len(sent_cr) + len(sent_ax), len(sent_cr), len(sent_ax)
 
 
 
