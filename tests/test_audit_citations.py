@@ -208,6 +208,10 @@ class EndToEnd(Project):
         self.assertEqual(code, 0, rep)
         return out, rep
 
+    def test_list_item_without_quote_is_malformed(self):
+        out, _ = self.pipeline([{"row": "r1", "uncovered": ["a b c"]}])
+        self.assertIn("WARN  reply for row r1 is malformed", out)
+
     def test_full_run(self):
         out, rep = self.pipeline({
             "r1": "sparse gating halves the routing cost of large models",
@@ -406,9 +410,10 @@ class Uncovered(unittest.TestCase):
 
     def test_escaped_dollar_is_not_math(self):
         self.assertEqual(ac.strip_tex(r"costs \$5 to \$10 per run on $x$ tasks"), "costs $5 to $10 per run on tasks")
-        self.assertEqual(ac.strip_tex(r"a $\$x$ b \\ $y$ c"), "a b \\ c")
+        self.assertEqual(ac.strip_tex(r"a $\$x$ b \\ $y$ c"), "a b c")
         self.assertEqual(ac.mask(r"cost \$5. Next $a.b$ end."), r"cost \$5. Next xxxxx end.")
         self.assertEqual(ac.strip_tex(r"show \[ x = 1. \] and \begin{align*} y. \end{align*} here"), "show and here")
+        self.assertEqual(ac.strip_tex("first line\\\\second line"), "first line second line")
         self.assertEqual(len(ac.sentence_spans(r"Smith shows \[ x = 1. \] This holds. Next one.")), 2)
 
     def test_string_null_and_object_forms(self):
@@ -841,7 +846,7 @@ Some text between tables.
 
 | Identifier | Key |
 |:---|---:|
-| arXiv:2401.00001 | gamma2019 |
+| arXiv:9999.00001 | gamma2019 |
 | N/A | delta2018 |
 | None | eps2017 |
 """
@@ -851,7 +856,7 @@ Some text between tables.
         (self.tmp / "bib").mkdir()
         (self.tmp / "bib" / "bib_verification_log.md").write_text(self.LOG, encoding="utf-8")
         self.assertEqual(ac.read_log(self.tmp),
-                         {"alpha2020": "doi:10.5555/alpha", "beta2021": "", "gamma2019": "arXiv:2401.00001",
+                         {"alpha2020": "doi:10.5555/alpha", "beta2021": "", "gamma2019": "arXiv:9999.00001",
                           "delta2018": "", "eps2017": ""})
 
     def test_bib_command_flags_untraced_entries(self):
@@ -870,6 +875,16 @@ Some text between tables.
         self.assertNotIn("NOTE", out)
         kinds = {p["kind"] for p in json.loads((self.tmp / "audits" / ".cache" / "bib.json").read_text(encoding="utf-8"))}
         self.assertEqual(kinds, {"fields", "log"})
+
+    def test_log_keys_ignore_case(self):
+        shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
+        keys = ["Alpha2020", "BETA2021", "gamma2019", "delta2022", "epsilon2018"]
+        rows = "".join(f"| {k} | Crossref | doi:10.5555/{i} |\n" for i, k in enumerate(keys))
+        (self.tmp / "bib" / "bib_verification_log.md").write_text(
+            "| Key | Source | Identifier |\n| --- | --- | --- |\n" + rows, encoding="utf-8")
+        run(self.tmp, "rows")
+        code, out = run(self.tmp, "bib")
+        self.assertIn(" log=0 ", out)
 
     def test_unlogged_bib_file_gets_one_note(self):
         shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
@@ -909,6 +924,14 @@ class Compare(unittest.TestCase):
         self.assertEqual(ac.fold("{\\o}stergaard"), ac.fold("\u00d8stergaard"))
         self.assertEqual(ac.fold("\u0141ukasz Stra\u00df"), ["lukasz", "strass"])
         self.assertEqual(ac.fold("Gau\\ss{}"), ["gauss"])
+
+    def test_name_suffix_and_one_letter_family(self):
+        self.assertEqual(ac.family_of("John Smith Jr."), "Smith")
+        self.assertEqual(ac.family_of("A. B. Jones III"), "Jones")
+        e = entry(title="Sparse Gating for Large Models", author="Smith, John and Doe, Jane", year="2020")
+        self.assertEqual(ac.compare(e, rec(family=ac.family_of("John Smith Jr.")), False), [])
+        e = entry(title="Sparse Gating for Large Models", author="O, Ann", year="2020")
+        self.assertEqual(ac.compare(e, rec(family="O"), False), [])
 
     def test_agreeing_entry(self):
         e = entry(title="{Sparse} Gating for Large Models", author='M\\"uller, Ann and Lee, Bo', year="2020")
@@ -965,7 +988,7 @@ class Compare(unittest.TestCase):
 
 ARXIV_FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
-<entry><id>http://arxiv.org/abs/2401.00001v2</id><published>2024-01-02T00:00:00Z</published>
+<entry><id>http://arxiv.org/abs/9999.00001v2</id><published>2024-01-02T00:00:00Z</published>
 <title>Sparse   Gating for Large Models</title><author><name>Ann M\xc3\xbcller</name></author></entry>
 <entry><id>http://arxiv.org/api/errors#incorrect_id_format_for_9999.9</id><title>Error</title></entry>
 </feed>"""
@@ -996,16 +1019,26 @@ class Online(unittest.TestCase):
         return json.dumps({"message": {"title": [title], "author": [{"family": family}],
                                        "issued": {"date-parts": [[year, 5]]}}}).encode()
 
+    def test_old_style_arxiv_id_listed_unchecked(self):
+        found, *_ = self.run_checks({"old": entry(eprint="hep-th/9901001", archiveprefix="arXiv", title="X")})
+        self.assertEqual([(k, kind) for k, kind, _ in found], [("old", "unchecked")])
+
+    def test_crossref_503_stops(self):
+        self.answers = {ac.CROSSREF: urllib.error.HTTPError(ac.CROSSREF, 503, "busy", {}, None)}
+        found, *_ = self.run_checks({"a": entry(doi="10.5555/a", title="X"), "b": entry(doi="10.5555/b", title="Y")})
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(all(kind == "unchecked" for _, kind, _ in found))
+
     def test_routing_and_quoting(self):
         self.answers = {ac.CROSSREF: self.crossref(), ac.ARXIV_API: ARXIV_FEED}
         entries = {"a": entry(doi="https://doi.org/10.5555/AB\\_c<1>#2", title="Sparse Gating for Large Models", year="2020"),
-                   "b": entry(doi="10.48550/arXiv.2401.00001", title="Sparse Gating for Large Models", year="2024"),
+                   "b": entry(doi="10.48550/arXiv.9999.00001", title="Sparse Gating for Large Models", year="2024"),
                    "c": entry(eprint="9999.99999", title="X"),
                    "d": entry(title="No ids at all")}
         found, sent, n_cr, n_ax = self.run_checks(entries)
         self.assertEqual((n_cr, n_ax, sent), (1, 2, 3))
         self.assertEqual(self.calls[0], ac.CROSSREF + "10.5555/ab_c%3C1%3E%232")
-        self.assertIn("id_list=2401.00001%2C9999.99999", self.calls[1])
+        self.assertIn("id_list=9999.00001%2C9999.99999", self.calls[1])
         self.assertIn("max_results=2", self.calls[1])
         self.assertNotIn("mailto", " ".join(self.calls))
         self.assertEqual(found, [("c", "unchecked", "could not check (arXiv returned no record for this id)")])
@@ -1056,15 +1089,15 @@ class Online(unittest.TestCase):
         self.assertEqual(sum(1 for c in self.calls if c.startswith(ac.CROSSREF)), 1)
         self.calls = []
         self.answers = {ac.ARXIV_API: ARXIV_FEED}
-        entries = {f"k{i:03}": entry(eprint="2401.00001" if i % 2 else f"2401.{i:05}", title="X") for i in range(120)}
+        entries = {f"k{i:03}": entry(eprint="9999.00001" if i % 2 else f"2401.{i:05}", title="X") for i in range(120)}
         found, sent, n_cr, n_ax = self.run_checks(entries)
         self.assertEqual(n_ax, 61)
         self.assertEqual(len(self.calls), 2)
 
     def test_versioned_and_encoded_ids(self):
         self.answers = {ac.CROSSREF: self.crossref(), ac.ARXIV_API: ARXIV_FEED}
-        self.assertEqual(ac.ids_of_bib(entry(eprint="2401.00001v2"))[1], "2401.00001")
-        entries = {"b": entry(doi="10.48550/arXiv.2401.00001v3", title="X"),
+        self.assertEqual(ac.ids_of_bib(entry(eprint="9999.00001v2"))[1], "9999.00001")
+        entries = {"b": entry(doi="10.48550/arXiv.9999.00001v3", title="X"),
                    "c": entry(doi="10.5555/a%28b%29", title="Sparse Gating for Large Models", year="2020")}
         found, sent, n_cr, n_ax = self.run_checks(entries)
         self.assertEqual((n_cr, n_ax), (1, 1))
@@ -1095,7 +1128,7 @@ class Online(unittest.TestCase):
 
     def test_unsafe_or_odd_answers(self):
         self.answers = {ac.ARXIV_API: b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><feed/>'}
-        found, *_ = self.run_checks({"a": entry(eprint="2401.00001", title="T")})
+        found, *_ = self.run_checks({"a": entry(eprint="9999.00001", title="T")})
         self.assertEqual(found, [("a", "unchecked", "could not check (unexpected answer)")])
         self.answers = {ac.CROSSREF: b"[1, 2]"}
         found, *_ = self.run_checks({"a": entry(doi="10.5555/a", title="T")})
@@ -1156,7 +1189,7 @@ class Online(unittest.TestCase):
         self.assertEqual((sent, found[0][1]), (0, "doi"))
         body = b"<?xml version='1.0'?><!-- " + b"x" * 3000 + b" --><!DOCTYPE f [<!ENTITY a 'b'>]><feed/>"
         self.answers = {ac.ARXIV_API: body}
-        self.assertEqual(ac.arxiv_records(["2401.00001"])["2401.00001"]["error"], "could not check (unexpected answer)")
+        self.assertEqual(ac.arxiv_records(["9999.00001"])["9999.00001"]["error"], "could not check (unexpected answer)")
         import time
         t = time.monotonic()
         ac.fold("\\'" + " " * 200000 + "a")

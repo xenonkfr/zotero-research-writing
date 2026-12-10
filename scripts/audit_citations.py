@@ -757,7 +757,7 @@ TEX_ESCAPE = re.compile(r"\\([^a-zA-Z@])")
 def strip_tex(text):
     """The words of a LaTeX sentence or piece: cite commands, math, commands, braces and ~
     removed; \\% and the like kept as the character; `` and '' made plain quotes."""
-    t = MATH.sub(lambda m: m.group(1) or " ", TEX_CITE.sub(" ", text))
+    t = MATH.sub(lambda m: "$" if m.group(1) == "\\$" else " ", TEX_CITE.sub(" ", text))  # \\ is a line break
     t = t.replace("``", '"').replace("''", '"')
     t = TEX_ESCAPE.sub(lambda m: " " if m.group(1).isspace() else m.group(1), t)
     t = TEX_COMMAND.sub(" ", t)
@@ -1212,7 +1212,7 @@ def crossref_record(doi):
         if e.code == 404:
             return {"kind": "doi", "error": f"not in Crossref: check that https://doi.org/{doi} opens "
                                             "(a DOI registered elsewhere, e.g. DataCite, is fine)"}
-        if e.code in (403, 429):
+        if e.code in (403, 429, 503):
             raise Blocked(f"Crossref refused (HTTP {e.code}); try later or from another network")
         return {"error": f"could not check (HTTP {e.code})"}
     msg = data.get("message") if isinstance(data, dict) else None
@@ -1239,6 +1239,17 @@ def crossref_record(doi):
 ATOM = "{http://www.w3.org/2005/Atom}"
 
 
+NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
+def family_of(name):
+    """The family name in an arXiv author string ("John Smith Jr." -> "Smith")."""
+    words = name.replace(",", " ").split()
+    while len(words) > 1 and words[-1].strip(".").casefold() in NAME_SUFFIXES:
+        words.pop()
+    return words[-1] if words else ""
+
+
 def arxiv_records(ids):
     """{id: record} for one batch of arXiv ids (versions dropped)."""
     import xml.etree.ElementTree as ET
@@ -1263,7 +1274,7 @@ def arxiv_records(ids):
             continue
         name = (e.find(ATOM + "author/" + ATOM + "name") is not None and e.findtext(ATOM + "author/" + ATOM + "name")) or ""
         out[m.group(1)] = {"source": f"arXiv {m.group(1)}", "title": title, "subtitle": "",
-                           "family": name.split()[-1] if name.split() else "",
+                           "family": family_of(name),
                            "years": {y for y in [year_of(e.findtext(ATOM + "published") or "")] if y}}
     return {i: out.get(i, {"error": "could not check (arXiv returned no record for this id)"}) for i in ids}
 
@@ -1314,7 +1325,8 @@ def compare(entry, rec, via_arxiv_bib):
         probs.append(f"year {year}, record says {', '.join(sorted(rec['years']))}{note}")
     name, org = first_author(entry)
     fam = fold(rec["family"])
-    if name and not org and fam and not set(t for t in fam if len(t) > 1) & set(fold(name)):
+    long_fam = {t for t in fam if len(t) > 1}  # one-letter words alone prove nothing either way
+    if name and not org and long_fam and not long_fam & set(fold(name)):
         probs.append(f"first author \u201c{shown(name)}\u201d, record says \u201c{shown(rec['family'])}\u201d")
     if not title_match(f.get("title", ""), rec):
         full = rec["title"] + (f": {rec['subtitle']}" if rec["subtitle"] else "")
@@ -1342,6 +1354,8 @@ def online_checks(keys, entries, clock=None, sleep=None):
             crossref.append((k, doi))
         elif ax:
             arxiv.append((k, ax))
+        elif re.search(r"arxiv", " ".join(e["fields"].get(x, "") for x in ("eprint", "archiveprefix", "eprinttype", "url", "journal")), re.I):
+            found.append((k, "unchecked", "could not check (old-style or unrecognised arXiv id; only ids like 2101.12345 are looked up)"))
 
     def result(k, rec, via_arxiv_bib):
         if "error" in rec:
@@ -1434,7 +1448,9 @@ def cmd_bib(args, root, cfg):
         print(f"WARN  no {LOG_PATH}: cannot check where the cited entries came from")
         add("-", "note", f"no {LOG_PATH}: where the cited entries came from was not checked")
     else:
-        logged_files = {entries[k]["file"] for k in log if k in entries}
+        log = {k.casefold(): v for k, v in log.items()}  # bib keys are case-insensitive
+        by_cf = {k.casefold(): k for k in entries}
+        logged_files = {entries[by_cf[k]]["file"] for k in log if k in by_cf}
         unlogged = {}
         for key in keys:
             e = entries.get(key)
@@ -1442,9 +1458,9 @@ def cmd_bib(args, root, cfg):
                 continue
             if e["file"] not in logged_files:
                 unlogged.setdefault(e["file"], []).append(key)
-            elif key not in log:
+            elif key.casefold() not in log:
                 add(key, "log", f"no row in {LOG_PATH}")
-            elif not log[key]:
+            elif not log[key.casefold()]:
                 add(key, "log", f"its row in {LOG_PATH} has no identifier")
         for f, ks in sorted(unlogged.items()):
             print(f"WARN  {f}: none of its entries is in {LOG_PATH}, so its {len(ks)} cited entries were not checked against the log")
@@ -1519,7 +1535,7 @@ def cmd_verify(args, root, cfg):
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Stop(f"cannot read quotes from {args.infile}: {e}")
     if isinstance(data, list):
-        data = {str(d.get("row")): ({"quote": d.get("quote"), "uncovered": d.get("uncovered")} if "uncovered" in d
+        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered") if x in d} if "uncovered" in d
                                     else d.get("quote"))
                 for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
