@@ -959,16 +959,21 @@ def write_report(root, rows, meta, bib, results, today, status=None):
            "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
            "One quote may back only one of several claims in a sentence; check every claim. "
            "Quotes were proposed by a model and checked by a script against the PDF's indexed text.",
-           "", f"## Bib entry problems ({len(bib)})", ""]
+           "", f"## Bib entry problems ({sum(1 for b in bib if b.get('kind', 'fields') in BIB_KINDS)})", ""]
     kinds = [("fields", "Missing from the bib or missing required fields"),
-             ("log", "Not traced in bib/bib\\_verification\\_log.md (typed by hand?)"),
-             ("online", "Different from the Crossref or arXiv record (`--online`)")]
+             ("log", "No row, or no identifier, in bib/bib\\_verification\\_log.md: check where the entry came from"),
+             ("doi", "DOI not in Crossref: check that the DOI opens (one registered elsewhere, e.g. DataCite, is fine)"),
+             ("online", "Different from the Crossref or arXiv record (`--online`)"),
+             ("unchecked", "Not checked online (not counted)")]
     for kind, title in kinds:
         these = [b for b in bib if b.get("kind", "fields") == kind]
         if these:
             out += [f"{title}:", ""]
             out += [f"- `{code(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in these]
             out.append("")
+    notes = [b for b in bib if b.get("kind") == "note"]
+    if notes:
+        out += ["Notes (not counted):", ""] + [f"- {md(b['problem'])}" for b in notes] + [""]
     if not bib:
         out.append("None.")
     titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
@@ -1067,7 +1072,16 @@ def read_log(root):
 
 # ---------------------------------------------------------------- online checks (--online)
 
-USER_AGENT = "zotero-research-writing (+https://github.com/xenonkfr/zotero-research-writing)"
+def plugin_version():
+    try:
+        v = json.loads((Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json")
+                       .read_text(encoding="utf-8")).get("version")
+        return v if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", v) else "unknown"
+    except (OSError, ValueError):
+        return "unknown"
+
+
+USER_AGENT = f"zotero-research-writing/{plugin_version()} (+https://github.com/xenonkfr/zotero-research-writing)"
 CROSSREF = "https://api.crossref.org/works/"
 ARXIV_API = "https://export.arxiv.org/api/query"
 ONLINE_BUDGET = 90.0
@@ -1126,30 +1140,41 @@ def http_get(url, accept):
     return body
 
 
+def plain(text):
+    """Crossref title text without HTML or MathML tags and entities (CO<sub>2</sub> -> CO2)."""
+    import html
+    return html.unescape(re.sub(r"<[^>]*>", "", text or ""))
+
+
 def crossref_record(doi):
     try:
         data = json.loads(http_get(CROSSREF + urllib.parse.quote(doi, safe="/"), "application/json"))
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return {"error": "not in Crossref (may be registered elsewhere, e.g. DataCite)"}
+            return {"kind": "doi", "error": f"not in Crossref: check that https://doi.org/{doi} opens "
+                                            "(a DOI registered elsewhere, e.g. DataCite, is fine)"}
         if e.code in (403, 429):
-            raise Blocked(f"Crossref answered HTTP {e.code}")
+            raise Blocked(f"Crossref refused (HTTP {e.code}); try later or from another network")
         return {"error": f"could not check (HTTP {e.code})"}
     msg = data.get("message") if isinstance(data, dict) else None
     if not isinstance(msg, dict):
         return {"error": "could not check (unexpected answer)"}
+
     def first(v):
-        return v[0] if isinstance(v, list) and v and isinstance(v[0], str) else ""
-    years = set()
-    for k in ("issued", "published-print", "published-online", "published"):
+        return plain(v[0]) if isinstance(v, list) and v and isinstance(v[0], str) else ""
+
+    def year(k):
         parts = (msg.get(k) or {}).get("date-parts") if isinstance(msg.get(k), dict) else None
-        if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0] and isinstance(parts[0][0], int):
-            years.add(str(parts[0][0]))
+        ok = isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0] and isinstance(parts[0][0], int)
+        return str(parts[0][0]) if ok else ""
+    dates = {k: year(k) for k in ("issued", "published-print", "published-online", "published")}
     authors = msg.get("author") if isinstance(msg.get("author"), list) else []
     a0 = authors[0] if authors and isinstance(authors[0], dict) else {}
     return {"source": f"Crossref, doi {doi}", "title": first(msg.get("title")),
             "subtitle": first(msg.get("subtitle")), "family": a0.get("family") if isinstance(a0.get("family"), str) else "",
-            "years": years}
+            "years": {y for y in dates.values() if y},
+            "online_only": bool(dates["published-online"]) and not dates["published-print"]}
+
 
 
 ATOM = "{http://www.w3.org/2005/Atom}"
@@ -1163,7 +1188,7 @@ def arxiv_records(ids):
         body = http_get(f"{ARXIV_API}?{q}", "application/atom+xml")
     except urllib.error.HTTPError as e:
         if e.code in (403, 429, 503):
-            raise Blocked(f"arXiv answered HTTP {e.code}")
+            raise Blocked(f"arXiv refused (HTTP {e.code}); try later or from another network")
         return {i: {"error": f"could not check (HTTP {e.code})"} for i in ids}
     if b"<!DOCTYPE" in body[:2048].upper():
         return {i: {"error": "could not check (unexpected answer)"} for i in ids}
@@ -1184,22 +1209,39 @@ def arxiv_records(ids):
     return {i: out.get(i, {"error": "could not check (arXiv returned no record for this id)"}) for i in ids}
 
 
-def title_words(text):
-    """Folded title words, with a plural 's' dropped, so 'Model' and 'Models' agree."""
-    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in fold(text)}
+TITLE_STOP = {"the", "of", "and", "for", "in", "on", "an", "to", "with", "by", "from", "at", "via", "as", "or",
+              "its", "into", "towards", "toward", "using", "is", "are", "be"}
+
+
+def title_terms(text):
+    """Folded title words without one-letter words and small words like 'the' or 'of'."""
+    return [w for w in fold(text) if len(w) > 1 and w not in TITLE_STOP]
+
+
+def term_key(w):
+    """'Models'/'Model' and 'optimisation'/'optimization' compare equal: plural s dropped, first 6 letters."""
+    w = w[:-1] if len(w) > 3 and w.endswith("s") else w
+    return w[:6]
+
+
+def missing_terms(words, other_text):
+    """Words not found in the other title, even inside it with the spaces removed (CO2, Longterm, 3D)."""
+    keys = {term_key(w) for w in title_terms(other_text)}
+    joined = "".join(fold(other_text))
+    return [w for w in words if term_key(w) not in keys and w not in joined]
 
 
 def title_match(bib_title, rec):
-    """Whether the titles share at least 80% of their words (with or without the subtitle)."""
-    b = title_words(bib_title)
+    """False when the bib title has 2 or more words the record's title and subtitle lack, or the
+    record's main title (before any colon) has 2 or more words the bib title lacks."""
+    b = title_terms(bib_title)
     if not b or not rec["title"]:
         return True
-    best = 0.0
-    for t in (rec["title"], f"{rec['title']} {rec['subtitle']}"):
-        s = title_words(t)
-        if s:
-            best = max(best, len(b & s) / len(b | s))
-    return best >= 0.8
+    if len(missing_terms(b, f"{rec['title']} {rec['subtitle']}")) >= 2:
+        return False
+    main = rec["title"].split(":", 1)[0]
+    return len(missing_terms(title_terms(main), bib_title)) < 2
+
 
 
 def compare(entry, rec, via_arxiv_bib):
@@ -1208,6 +1250,8 @@ def compare(entry, rec, via_arxiv_bib):
     year = year_of(f.get("year", "")) or year_of(f.get("date", ""))
     if year and rec["years"] and year not in rec["years"]:
         note = " (preprint vs published year?)" if via_arxiv_bib or rec["source"].startswith("arXiv") else ""
+        if rec.get("online_only"):
+            note += " (the record has only an online date; the issue year may be later)"
         probs.append(f"year {year}, record says {', '.join(sorted(rec['years']))}{note}")
     name, org = first_author(entry)
     fam = fold(rec["family"])
@@ -1220,7 +1264,8 @@ def compare(entry, rec, via_arxiv_bib):
 
 
 def online_checks(keys, entries, clock=None, sleep=None):
-    """[(key, problem)] for cited entries with a DOI or arXiv id, and the number of ids sent."""
+    """[(key, kind, problem)] for cited entries with a DOI or arXiv id, and the number of ids
+    sent. kind is "online" (differs from the record), "doi" (not in Crossref) or "unchecked"."""
     import time
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     start, found, sent = clock(), [], 0
@@ -1238,44 +1283,53 @@ def online_checks(keys, entries, clock=None, sleep=None):
             crossref.append((k, doi))
         elif ax:
             arxiv.append((k, ax))
+
+    def result(k, rec, via_arxiv_bib):
+        if "error" in rec:
+            return [(k, rec.get("kind", "unchecked"), rec["error"])]
+        return [(k, "online", f"{rec['source']}: {p}") for p in compare(entries[k], rec, via_arxiv_bib)]
+
     stopped = None
     for i, (k, doi) in enumerate(crossref):
         if i and not stopped:
             sleep(0.25)  # Crossref's public pool: 5 lookups a second, one at a time
         if stopped or clock() - start > ONLINE_BUDGET:
-            found.append((k, f"could not check ({stopped or 'time limit'})"))
+            found.append((k, "unchecked", f"could not check ({stopped or 'time limit'})"))
             continue
         sent += 1
         try:
             rec = crossref_record(doi)
         except Blocked as e:
             stopped = str(e)
-            found.append((k, f"could not check ({stopped})"))
+            found.append((k, "unchecked", f"could not check ({stopped})"))
             continue
         except (urllib.error.URLError, OSError, ValueError) as e:
             rec = {"error": f"could not check ({shown(getattr(e, 'reason', e))})"}
-        found += [(k, rec["error"])] if "error" in rec else [(k, f"{rec['source']}: {p}") for p in compare(entries[k], rec, bool(ids_of_bib(entries[k])[1]))]
+        found += result(k, rec, bool(ids_of_bib(entries[k])[1]))
     stopped = None
     for b in range(0, len(arxiv), ARXIV_BATCH):
         batch = arxiv[b:b + ARXIV_BATCH]
         if (b or crossref) and not stopped:
             sleep(3)  # arXiv: one request every three seconds
         if stopped or clock() - start > ONLINE_BUDGET:
-            found += [(k, f"could not check ({stopped or 'time limit'})") for k, _ in batch]
+            found += [(k, "unchecked", f"could not check ({stopped or 'time limit'})") for k, _ in batch]
             continue
         sent += len(batch)
         try:
             recs = arxiv_records(sorted({a for _, a in batch}))
         except Blocked as e:
             stopped = str(e)
-            found += [(k, f"could not check ({stopped})") for k, _ in batch]
+            found += [(k, "unchecked", f"could not check ({stopped})") for k, _ in batch]
             continue
         except (urllib.error.URLError, OSError, ValueError) as e:
             recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e))})"} for _, a in batch}
         for k, a in batch:
-            rec = recs[a]
-            found += [(k, rec["error"])] if "error" in rec else [(k, f"{rec['source']}: {p}") for p in compare(entries[k], rec, True)]
+            found += result(k, recs[a], True)
     return found, sent, len(crossref), len(arxiv)
+
+
+
+BIB_KINDS = ("fields", "log", "doi", "online")  # counted; "unchecked" and "note" are shown but not counted
 
 
 def cmd_bib(args, root, cfg):
@@ -1300,26 +1354,40 @@ def cmd_bib(args, root, cfg):
     log = read_log(root)
     if log is None:
         print(f"WARN  no {LOG_PATH}: cannot check where the cited entries came from")
+        add("-", "note", f"no {LOG_PATH}: where the cited entries came from was not checked")
     else:
+        logged_files = {entries[k]["file"] for k in log if k in entries}
+        unlogged = {}
         for key in keys:
-            if key not in entries:
+            e = entries.get(key)
+            if e is None:
                 continue
-            if key not in log:
+            if e["file"] not in logged_files:
+                unlogged.setdefault(e["file"], []).append(key)
+            elif key not in log:
                 add(key, "log", f"no row in {LOG_PATH}")
             elif not log[key]:
                 add(key, "log", f"its row in {LOG_PATH} has no identifier")
-    sent = 0
+        for f, ks in sorted(unlogged.items()):
+            print(f"WARN  {f}: none of its entries is in {LOG_PATH}, so its {len(ks)} cited entries were not checked against the log")
+            add("-", "note", f"{f}: none of its entries is in {LOG_PATH}; its {len(ks)} cited entries have no log row "
+                             "(origin unknown; --online checks them against Crossref and arXiv)")
     if args.online:
         found, sent, n_cr, n_ax = online_checks(keys, entries)
-        for key, problem in found:
-            add(key, "online", problem)
+        for key, kind, problem in found:
+            add(key, kind, problem)
         print(f"ONLINE sent {n_cr} DOI(s) to api.crossref.org and {n_ax} arXiv id(s) to export.arxiv.org")
     save_json(root, "bib.json", problems)
     for p in problems:
-        print(f"BIB   {p['key']} ({p['type']}, {p['file']}): {p['problem']}")
-    n = {k: sum(1 for p in problems if p["kind"] == k) for k in ("fields", "log", "online")}
-    print(f"COUNT bib_problems={len(problems)} fields={n['fields']} log={n['log']} "
-          + (f"online={n['online']}" if args.online else "online=off"))
+        if p["kind"] == "note":
+            print(f"NOTE  {p['problem']}")
+        else:
+            print(f"BIB   {p['key']} ({p['type']}, {p['file']}): {p['problem']}")
+    n = {k: sum(1 for p in problems if p["kind"] == k) for k in BIB_KINDS + ("unchecked",)}
+    counted = sum(n[k] for k in BIB_KINDS)
+    print(f"COUNT bib_problems={counted} fields={n['fields']} log={n['log']} "
+          + (f"doi={n['doi']} online={n['online']} unchecked={n['unchecked']}" if args.online else "online=off"))
+
 
 
 def source_note(s):
@@ -1407,7 +1475,7 @@ def cmd_report(args, root, cfg):
         raise Stop("--date must be YYYY-MM-DD")
     p, counts, flagged = write_report(root, data["rows"], data["meta"], bib, results, today, status)
     print(f"REPORT {p.relative_to(root).as_posix()}")
-    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={len(bib)}"
+    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={sum(1 for b in bib if b.get('kind', 'fields') in BIB_KINDS)}"
           + f" uncovered_rows={flagged}")
 
 
