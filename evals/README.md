@@ -25,3 +25,9 @@ python evals/audit-citations-partial/score.py <run1>/audits/.cache/verify.json <
 ```
 
 Pass marks, fixed before the first run and pooled over 3 runs: at least 18 of 24 planted rows flagged with a piece that shares three consecutive words with the gold part, and at most 3 of 24 controls flagged. On Windows, where the runner cannot grant a shell, the same project can be run in a headless session: scaffold it with `bash fixture.sh` in an empty folder, then `claude -p "/zotero-research:audit-citations --text-dir texts ..." --plugin-dir <plugin root>` there.
+
+`revise-links-open-items` runs `/revise` on a synthetic paper whose register holds OI-1 (`needs-author`) and OI-2 (`needs-run`). The review repeats OI-1 in other words (W1), asks for a run that differs from OI-2 (W2), and asks a question that `notes/method.md` answers (Q1). Four graders read the files after the run: the OI-1 row names the review, the register has exactly three item rows, a row OI-3 exists, and the worklog names OI-1 and OI-3. The case needs Edit, Write and a shell, so it needs the sandbox described above and runs on Linux or macOS, not on Windows. Run it on its own with a cost ceiling:
+
+```
+claude plugin eval . --scaffold --case revise-links-open-items --ablation none --allow-tools Edit Write "Bash(git *)" "Bash(python *)" --max-cost-usd 2
+```

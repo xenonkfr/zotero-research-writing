@@ -14,7 +14,7 @@ New here? The [end-to-end guide](docs/GUIDE.md) walks through setup, tying a pro
 | Component | Type | What it does |
 | --- | --- | --- |
 | `research-rules` | Skill (auto) | Citation format, legend, source rules, Zotero storage rules |
-| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template and `results.md`. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
+| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `open-items.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template and `results.md`. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
 | `/research-init bind [collection]` | Skill (command) | Checks which Zotero collection the project is tied to, or ties it to another one |
 | `/find-gap <topic or file>` | Skill (command) | Gap and prior-work check → one new file, `checks/YYYY-MM-DD-<topic>.md`. Changes nothing else |
 | `/add-papers <ids, DOIs, URLs, query>` | Skill (command) | Metadata → bib entry → log row → Zotero, metadata only |
@@ -77,6 +77,7 @@ Project settings live in `research.config.json`:
 | `bibs` | BibTeX files |
 | `tex` | `.tex` files the checker reads (`\input` and `\include` are followed). Empty means no tex checks |
 | `results` | The file that holds every number the paper may use (e.g. `results.md`) |
+| `open_items` | The open-items register (default `open-items.md`). `""` or `false` turns the open-items report off |
 | `sources.method` | Files that describe the method, read together with the plan's Method section |
 | `sources.data`, `sources.code` | Where figure data and experiment code live |
 | `strict` | `true`: a citation with no location is a FAIL, not backlog |
@@ -108,7 +109,7 @@ Example for a paper project:
 }
 ```
 
-Without `tex`, `strict`, `results` and `sources`, the checker prints the same output as v0.1.0, except for the bug fixes listed in the [changelog](CHANGELOG.md). `--json` prints the result as one JSON object. Exit codes: 0 PASS, 1 FAIL, 2 bad command line.
+Without `tex`, `strict`, `results` and `sources`, and with no rows in `open-items.md`, the checker prints the same output as v0.1.0, except for the bug fixes listed in the [changelog](CHANGELOG.md). `--json` prints the result as one JSON object. Exit codes: 0 PASS, 1 FAIL, 2 bad command line.
 
 ## Writing a paper
 
@@ -131,12 +132,14 @@ Before the first command, write the research questions, contributions and method
 
 Citations in `.tex` use the same location rule as the Markdown docs. Put `% [@key, loc]` on the same line as a `\cite` or directly above it, or write `\cite[loc]{key}`. A `% TODO cite: Author (Exact Title)` comment marks a source that is not in the bib yet. The checker fails on it, so it blocks commits.
 
+The other markers can name an item of the open-items register: `% TODO method [OI-3]: ...` and `% TODO results [OI-3]: ...`. In a project with `open-items.md` the checker lists these markers and counts the open items, and it warns when a marker names an id that is not in the register or is closed, and about a duplicate id or an unknown state. These are WARN lines: they never fail the check or block a commit. It cannot tell whether an id was reused after its row was deleted.
+
 Key rules:
 
-- Numbers come only from the `results` file. With no results, the skill leaves a `% TODO results:` comment and writes no number.
-- The method comes only from the plan's Method section and the `sources.method` files. A missing detail becomes a `% TODO method:` comment.
+- Numbers come only from the `results` file. With no results, the skill leaves a `% TODO results [OI-n]:` comment and writes no number.
+- The method comes only from the plan's Method section and the `sources.method` files. A missing detail becomes a `% TODO method [OI-n]:` comment.
 - Limitations are stated plainly, not hidden.
-- If a reviewer asks for an experiment that was not run, the skill does not add it. It logs the request and the reason in `decisions.md`.
+- If a reviewer asks for an experiment that was not run, the skill does not add it. It logs the request and the reason as an item in the open-items register (`open-items.md`), with a stable id. A repeat of the same request in a later review is added to that item.
 - `paper.anonymous` switches the author block, acknowledgments and self-citation style.
 
 `/mock-review` has Edit and Write disallowed, so it cannot touch the paper. It writes only a new `reviews/YYYY-MM-DD.md` through `scripts/save_review.py`, which never overwrites a file (it adds `-2`, `-3`, and so on). If that Bash call is denied, it prints the review so you can save it yourself.
@@ -150,7 +153,7 @@ Facts come only from sources opened in the session. Bib entries are built from f
 - **Zotero.** The `zotero-mcp` server reads your library through Zotero desktop on `localhost:23119`, and writes item metadata and collections through `api.zotero.org` with your API key. It never uploads files.
 - **Library search.** `/find-gap` searches every Zotero library on this computer, group libraries included, and the check file it writes names the works it finds there. Writes go only to the project's collection.
 - **Literature lookups.** `/find-gap` and `/add-papers` query `export.arxiv.org`, `arxiv.org`, `api.crossref.org`, `doi.org` and `api.semanticscholar.org`, and may open venue pages and run web searches. Queries contain your search terms and paper identifiers; the citation lookups on Semantic Scholar send the arXiv id or DOI of each work they start from.
-- **Local scripts.** `scripts/check_citations.py` (reads the files named in the config), `scripts/save_review.py` (writes one new file in `reviews/`), `scripts/commit_gate.py` (the hook) and `scripts/audit_citations.py` (`/audit-citations`; reads the tex and bib files, reads item metadata and PDF full text from Zotero desktop on `localhost:23119`, and writes only under `audits/`). All are standard-library Python.
+- **Local scripts.** `scripts/check_citations.py` (reads the files named in the config and the open-items register), `scripts/save_review.py` (writes one new file in `reviews/`), `scripts/commit_gate.py` (the hook) and `scripts/audit_citations.py` (`/audit-citations`; reads the tex and bib files, reads item metadata and PDF full text from Zotero desktop on `localhost:23119`, and writes only under `audits/`). All are standard-library Python.
 - **`/audit-citations`** sends the cited sentences and the cited papers' full text to the model provider your Claude Code session already uses, as any file Claude reads would be. If the project's collection is in a group library, or a project without a collection key falls back to your group libraries, that includes PDFs other members added under their own sharing terms. The script talks to Zotero on `localhost` directly, never through a system proxy. Without `--online` it sends nothing anywhere else. With `/audit-citations --online` it also sends, for each bib entry cited in the audited section, its DOI to `api.crossref.org`, or, when it has no DOI or a new-style arXiv DOI, its arXiv id to `export.arxiv.org` (only new-style ids such as `2101.12345` are recognised; Crossref gets one DOI per request, arXiv up to 50 ids per request three seconds apart, with a User-Agent that gives this plugin's repository name, version and URL and no email; requests go to those two hosts only, with no redirects elsewhere, and through your system proxy if one is set), so those services can see which papers the section cites; titles, sentences and your text are not sent. The cached text in `audits/.cache/` stays on your computer; `audit_citations.py clean` deletes it.
 - **`/figure`** runs the plotting scripts it writes under `figures/` without asking each time, and may run `dot` and `pdflatex`. It does not run your experiment code.
 - Your API key is stored in the OS credential store. It is not written to any project file.

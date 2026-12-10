@@ -26,7 +26,7 @@ The rules that matter most here:
 - Numbers come only from the results file. No file, no numbers.
 - Cite only keys already in the bib files. Never invent a key.
 - Do not claim more than the evidence shows. Keep the limitations.
-- Edit only inside this section.
+- Edit only inside this section, plus the open-items register when a marker needs a row. Creating the register the first time uses Write and shows the normal permission prompt.
 
 ## 1. Read the inputs
 
@@ -48,20 +48,20 @@ Zotero tools are named here in short form. The full tool name is `mcp__plugin_zo
 ## 3. Write
 
 1. Use Edit for every change, inside this section only. Keep text already written unless the user asks to change it. Never rewrite the whole file.
-2. Write plain academic prose. Describe the method only as the plan's Method section and the `sources.method` files state it. Use math only where they supply it. If they do not cover something the section needs, do not fill the gap: write `% TODO method: <what is needed>` and tell the user.
+2. Write plain academic prose. Describe the method only as the plan's Method section and the `sources.method` files state it. Use math only where they supply it. If they do not cover something the section needs, do not fill the gap: write `% TODO method [OI-n]: <what is needed>`, add a row for it to the open-items register (`open-items.md`, or the path in the `open_items` key of `research.config.json`; format in `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/open-items-format.md`) with the next id, and tell the user. If the register does not exist, create it from `${CLAUDE_PLUGIN_ROOT}/templates/open-items.md` first. If it exists, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"` before the first edit to it. If the check calls it unreadable, do not edit it and write no marker with an id: tell the user to fix it first.
 3. Cite with `\cite{key}` for keys in the bib files. Put the location comment `% [@key, loc]` on the same line as the `\cite` or on a comment line directly above it, where loc is the section, table or page you read. For several keys in one `\cite`, list each: `% [@a, Sec. 2; @b, Table 1]`. If you cannot open the source, do not cite it. Write `% TODO cite: Author (Exact Title)` instead, or ask the user.
 4. For a work that is not in the bib, write `% TODO cite: Author (Exact Title)`. Do not write a `\cite` for it.
-5. Results numbers: use only values in the results file, copied exactly. If `results` is empty or the file is missing, write no numbers. Write `% TODO results: <what is needed>`.
+5. Results numbers: use only values in the results file, copied exactly. If `results` is empty or the file is missing, write no numbers. Write `% TODO results [OI-n]: <what is needed>` and add its row to the open-items register the same way.
 6. If `paper.anonymous` is true, write no author names, affiliations, repository links or acknowledgments, and cite your own work in the third person.
 7. Papers dated after `paper.cutoff_date` are concurrent work. Describe them as such. Do not call them baselines, and do not claim to beat them unless the results file includes them.
 8. Figures: use only files that exist in `figures/`. Reference each with `Fig.~\ref{fig:<figure_id>}` and describe it as it is drawn, not as you wish it were. Tables and figures go before the Conclusion.
-9. If the outline asks for an experiment that is not in the results file, do not write it. Record it in `decisions.md` as an open item.
+9. If the outline asks for an experiment that is not in the results file, do not write it. Record it as an item in the open-items register, and put its marker in the text. `decisions.md` gets a row only for a decision, and the row names the id.
 
 ## 4. Check and report
 
-1. Show `git diff` for the tex file.
+1. Show `git diff` for the tex file, and `git status --short` and the diff of the open-items register.
 2. Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"` from the project root. `% TODO cite` markers FAIL on purpose. They block commits until the paper is added.
-3. Report: what you wrote, the TODO cite and TODO results markers left, and any FAIL or backlog lines.
+3. Report: what you wrote, the TODO cite, TODO method and TODO results markers left, with their open-item ids, and any FAIL or backlog lines.
 4. Tell the user to run `/add-papers` for the TODO cite entries, then redraft those citations.
 
 Do not commit unless the user asks.

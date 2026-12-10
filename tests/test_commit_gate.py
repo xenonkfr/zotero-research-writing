@@ -40,6 +40,11 @@ class Gate(unittest.TestCase):
         self.project("% [@a, Sec. 1]\n\\cite{a}\n")
         self.assertEqual(self.gate('git commit -m "x"'), (0, ""))
 
+    def test_open_item_warnings_do_not_block(self):
+        self.project("% TODO method [OI-9]: x\n")
+        (self.tmp / "open-items.md").write_text("| ID | Needs | State |\n| --- | --- | --- |\n", encoding="utf-8")
+        self.assertEqual(self.gate('git commit -m "x"'), (0, ""))
+
     def test_ignores_other_commands(self):
         self.project("\\cite{ghost}\n")
         for command in ("git status", "git log --grep commit", "git show commit", "ls", "git commit-tree abc"):
