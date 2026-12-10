@@ -1028,14 +1028,16 @@ class Online(unittest.TestCase):
             def __exit__(self, *a):
                 return False
             def read(self, n):
-                return self.body[:n]
+                chunk, self.body = self.body[:n], self.body[n:]
+                return chunk
 
-        def urlopen(req, timeout):
-            seen["ua"], seen["timeout"] = req.get_header("User-agent"), timeout
-            return Resp(seen.get("body", b"{}"))
-        orig = urllib.request.urlopen
-        self.addCleanup(setattr, urllib.request, "urlopen", orig)
-        urllib.request.urlopen = urlopen
+        class Opener:
+            def open(self, req, timeout):
+                seen["ua"], seen["timeout"] = req.get_header("User-agent"), timeout
+                return Resp(seen.get("body", b"{}"))
+        orig = urllib.request.build_opener
+        self.addCleanup(setattr, urllib.request, "build_opener", orig)
+        urllib.request.build_opener = lambda *handlers: Opener()
         ac.http_get = type(self).real_get
         self.assertEqual(ac.http_get("https://api.crossref.org/works/10.5555/a", "application/json"), b"{}")
         self.assertEqual(seen["ua"], ac.USER_AGENT)
@@ -1045,6 +1047,26 @@ class Online(unittest.TestCase):
         seen["body"] = b"x" * (ac.MAX_BODY + 10)
         with self.assertRaises(ValueError):
             ac.http_get("https://api.crossref.org/works/10.5555/a", "application/json")
+
+    def test_no_redirect_to_another_host(self):
+        h = ac.SameHostRedirects()
+        req = urllib.request.Request("https://api.crossref.org/works/10.5555/a")
+        with self.assertRaises(urllib.error.HTTPError):
+            h.redirect_request(req, None, 302, "Found", {}, "https://elsewhere.example/x")
+        self.assertIsNotNone(h.redirect_request(req, None, 302, "Found", {}, "https://api.crossref.org/works/10.5555/b"))
+
+    def test_hostile_inputs(self):
+        self.assertEqual(ac.crossref_record("10.1/../../members")["kind"], "doi")
+        body = b"<?xml version='1.0'?><!-- " + b"x" * 3000 + b" --><!DOCTYPE f [<!ENTITY a 'b'>]><feed/>"
+        self.answers = {ac.ARXIV_API: body}
+        self.assertEqual(ac.arxiv_records(["2401.00001"])["2401.00001"]["error"], "could not check (unexpected answer)")
+        import time
+        t = time.monotonic()
+        ac.fold("\\'" + " " * 200000 + "a")
+        self.assertLess(time.monotonic() - t, 2)
+        self.answers = {ac.CROSSREF: b"[" * 100000 + b"]" * 100000}
+        found, *_ = self.run_checks({"a": entry(doi="10.5555/a", title="T")})
+        self.assertEqual(found[0][1], "unchecked")
 
     real_get = staticmethod(ac.http_get)
 

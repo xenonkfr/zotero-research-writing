@@ -1097,7 +1097,7 @@ TEX_LETTERS = {"ss": "ss", "o": "o", "O": "o", "l": "l", "L": "l", "ae": "ae", "
 
 def fold(text):
     """Lower-case ASCII words: LaTeX accents and special letters and Unicode accents removed."""
-    t = re.sub(r"\\[`'^\"~=.uvHtcdbkr]\s*\{?\s*([A-Za-z])\s*\}?", r"\1", text or "")
+    t = re.sub(r"\\[`'^\"~=.uvHtcdbkr]\s*\{?\s*([A-Za-z])\s*\}?", r"\1", (text or "")[:2000])
     t = re.sub(r"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L|i|j)(?![A-Za-z])", lambda m: TEX_LETTERS[m.group(1)], t)
     t = re.sub(r"\\[a-zA-Z]+\*?", " ", t).replace("{", "").replace("}", "")
     t = "".join(LETTERS.get(c, c) for c in t.casefold())
@@ -1131,13 +1131,31 @@ class Blocked(Exception):
     pass
 
 
+class SameHostRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to the same host, so a lookup never goes anywhere else."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+            raise urllib.error.HTTPError(newurl, code, "redirect to another host", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def http_get(url, accept):
+    """The body of one GET, at most MAX_BODY bytes, read within twice the request timeout."""
+    import time
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
-    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:
-        body = r.read(MAX_BODY + 1)
-    if len(body) > MAX_BODY:
-        raise ValueError("response too large")
-    return body
+    start, chunks, size = time.monotonic(), [], 0
+    with urllib.request.build_opener(SameHostRedirects).open(req, timeout=REQUEST_TIMEOUT) as r:
+        while True:
+            chunk = r.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > MAX_BODY:
+                raise ValueError("response too large")
+            if time.monotonic() - start > 2 * REQUEST_TIMEOUT:
+                raise ValueError("answer too slow")
+    return b"".join(chunks)
 
 
 def plain(text):
@@ -1147,6 +1165,8 @@ def plain(text):
 
 
 def crossref_record(doi):
+    if ".." in doi.split("/"):
+        return {"kind": "doi", "error": "DOI has a '..' part: check it"}
     try:
         data = json.loads(http_get(CROSSREF + urllib.parse.quote(doi, safe="/"), "application/json"))
     except urllib.error.HTTPError as e:
@@ -1190,7 +1210,7 @@ def arxiv_records(ids):
         if e.code in (403, 429, 503):
             raise Blocked(f"arXiv refused (HTTP {e.code}); try later or from another network")
         return {i: {"error": f"could not check (HTTP {e.code})"} for i in ids}
-    if b"<!DOCTYPE" in body[:2048].upper():
+    if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
         return {i: {"error": "could not check (unexpected answer)"} for i in ids}
     try:
         feed = ET.fromstring(body)
@@ -1303,8 +1323,8 @@ def online_checks(keys, entries, clock=None, sleep=None):
             stopped = str(e)
             found.append((k, "unchecked", f"could not check ({stopped})"))
             continue
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            rec = {"error": f"could not check ({shown(getattr(e, 'reason', e))})"}
+        except Exception as e:  # any network or parsing failure: one entry not checked, the rest go on
+            rec = {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"}
         found += result(k, rec, bool(ids_of_bib(entries[k])[1]))
     stopped = None
     for b in range(0, len(arxiv), ARXIV_BATCH):
@@ -1321,8 +1341,8 @@ def online_checks(keys, entries, clock=None, sleep=None):
             stopped = str(e)
             found += [(k, "unchecked", f"could not check ({stopped})") for k, _ in batch]
             continue
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e))})"} for _, a in batch}
+        except Exception as e:  # any network or parsing failure: this batch not checked, the rest go on
+            recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"} for _, a in batch}
         for k, a in batch:
             found += result(k, recs[a], True)
     return found, sent, len(crossref), len(arxiv)
