@@ -4,7 +4,7 @@
 Run from inside a project with research.config.json. Standard library only.
 
     audit_citations.py rows   [--section NAME] [--json]
-    audit_citations.py bib
+    audit_citations.py bib    [--online]
     audit_citations.py fetch  [--text-dir DIR]
     audit_citations.py verify --in FILE
     audit_citations.py report
@@ -12,7 +12,10 @@ Run from inside a project with research.config.json. Standard library only.
 
 rows    One row per (cited sentence, key) in the audited section: file, line, sentence,
         key and the location recorded in \\cite[loc]{key} or a % [@key, loc] comment.
-bib     Bib entries cited in those rows that lack required fields for their type.
+bib     Bib entries cited in those rows that lack required fields for their type, or have no row
+        (or no identifier) in bib/bib_verification_log.md. --online also looks up each entry's
+        exact DOI on api.crossref.org and arXiv id on export.arxiv.org and reports a different
+        year, first author or title. Nothing else is sent; without --online nothing is sent.
 fetch   For each cited key, the full text of its PDF from Zotero's own full-text index
         (Zotero desktop, localhost:23119), cached in audits/.cache/. --text-dir loads
         <key>.txt files from a folder instead.
@@ -956,8 +959,18 @@ def write_report(root, rows, meta, bib, results, today, status=None):
            "audit does not detect selective citing (a source that qualifies the quote elsewhere). "
            "One quote may back only one of several claims in a sentence; check every claim. "
            "Quotes were proposed by a model and checked by a script against the PDF's indexed text.",
-           "", f"## Bib entries with missing fields ({len(bib)})", ""]
-    out += [f"- `{code(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in bib] or ["None."]
+           "", f"## Bib entry problems ({len(bib)})", ""]
+    kinds = [("fields", "Missing from the bib or missing required fields"),
+             ("log", "Not traced in bib/bib\\_verification\\_log.md (typed by hand?)"),
+             ("online", "Different from the Crossref or arXiv record (`--online`)")]
+    for kind, title in kinds:
+        these = [b for b in bib if b.get("kind", "fields") == kind]
+        if these:
+            out += [f"{title}:", ""]
+            out += [f"- `{code(b['key'])}` ({md(b['type'])}, {md(b['file'])}): {md(b['problem'])}" for b in these]
+            out.append("")
+    if not bib:
+        out.append("None.")
     titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
     for g in order:
         extra = f"; {flagged} with parts the quote does not cover" if g == FOUND and flagged else ""
@@ -1010,23 +1023,303 @@ def cmd_rows(args, root, cfg):
     print(f'COUNT section="{section}" sentences={meta["sentences"]} rows={len(rows)} papers={len(papers)}')
 
 
+LOG_PATH = "bib/bib_verification_log.md"
+
+
+def split_row(line):
+    """Cells of a Markdown table row; '\\|' stays inside a cell."""
+    s = line.strip()
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") and not s.endswith("\\|") else s
+    cells = re.split(r"(?<!\\)\|", s)
+    return [c.strip().replace("\\|", "|") for c in cells]
+
+
+def log_key(cell):
+    m = re.fullmatch(r"\[([^\]]+)\]\([^)]*\)", cell)
+    return (m.group(1) if m else cell).strip().strip("`").strip()
+
+
+def read_log(root):
+    """{key: identifier} from every table in the verification log with Key and Identifier
+    columns, or None when there is no log."""
+    p = root / LOG_PATH
+    if not p.is_file():
+        return None
+    out, cols = {}, None
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.lstrip().startswith("|"):
+            cols = None
+            continue
+        cells = split_row(line)
+        low = [c.casefold() for c in cells]
+        if "key" in low and any("identifier" in c for c in low):
+            cols = (low.index("key"), next(i for i, c in enumerate(low) if "identifier" in c))
+            continue
+        if cols is None or all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+            continue
+        k = log_key(cells[cols[0]]) if cols[0] < len(cells) else ""
+        if k:
+            ident = cells[cols[1]].strip() if cols[1] < len(cells) else ""
+            out[k] = "" if ident in ("-", "\u2014", "n/a") else ident
+    return out
+
+
+# ---------------------------------------------------------------- online checks (--online)
+
+USER_AGENT = "zotero-research-writing (+https://github.com/xenonkfr/zotero-research-writing)"
+CROSSREF = "https://api.crossref.org/works/"
+ARXIV_API = "https://export.arxiv.org/api/query"
+ONLINE_BUDGET = 90.0
+REQUEST_TIMEOUT = 20
+MAX_BODY = 5 * 1024 * 1024
+ARXIV_BATCH = 50
+SHOW_CAP = 120
+LETTERS = {"\u00df": "ss", "\u00f8": "o", "\u0142": "l", "\u00e6": "ae", "\u0153": "oe", "\u0111": "d",
+           "\u00f0": "d", "\u00fe": "th", "\u0131": "i"}
+TEX_LETTERS = {"ss": "ss", "o": "o", "O": "o", "l": "l", "L": "l", "ae": "ae", "AE": "ae", "oe": "oe",
+               "OE": "oe", "aa": "a", "AA": "a", "i": "i", "j": "j"}
+
+
+def fold(text):
+    """Lower-case ASCII words: LaTeX accents and special letters and Unicode accents removed."""
+    t = re.sub(r"\\[`'^\"~=.uvHtcdbkr]\s*\{?\s*([A-Za-z])\s*\}?", r"\1", text or "")
+    t = re.sub(r"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L|i|j)(?![A-Za-z])", lambda m: TEX_LETTERS[m.group(1)], t)
+    t = re.sub(r"\\[a-zA-Z]+\*?", " ", t).replace("{", "").replace("}", "")
+    t = "".join(LETTERS.get(c, c) for c in t.casefold())
+    t = unicodedata.normalize("NFKD", t)
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.findall(r"[a-z0-9]+", t)
+
+
+def shown(text):
+    """Fetched text as data: control characters removed, one line, capped."""
+    t = " ".join("".join(c if c.isprintable() else " " for c in str(text or "")).split())
+    return t if len(t) <= SHOW_CAP else t[:SHOW_CAP].rstrip() + "\u2026"
+
+
+def bib_doi(entry):
+    raw = re.sub(r"\\([_&%#$])", r"\1", entry["fields"].get("doi", "")).replace("{", "").replace("}", "")
+    return norm_doi(raw)
+
+
+def first_author(entry):
+    """(name, is_organisation) of the bib entry's first author, ('', False) if none."""
+    a = entry["fields"].get("author", "").strip()
+    if not a:
+        return "", False
+    first = re.split(r"\s+and\s+", a, maxsplit=1)[0].strip()
+    org = first.startswith("{") and first.endswith("}") and first.count("{") == 1
+    return first, org
+
+
+class Blocked(Exception):
+    pass
+
+
+def http_get(url, accept):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as r:
+        body = r.read(MAX_BODY + 1)
+    if len(body) > MAX_BODY:
+        raise ValueError("response too large")
+    return body
+
+
+def crossref_record(doi):
+    try:
+        data = json.loads(http_get(CROSSREF + urllib.parse.quote(doi, safe="/"), "application/json"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {"error": "not in Crossref (may be registered elsewhere, e.g. DataCite)"}
+        if e.code in (403, 429):
+            raise Blocked(f"Crossref answered HTTP {e.code}")
+        return {"error": f"could not check (HTTP {e.code})"}
+    msg = data.get("message") if isinstance(data, dict) else None
+    if not isinstance(msg, dict):
+        return {"error": "could not check (unexpected answer)"}
+    def first(v):
+        return v[0] if isinstance(v, list) and v and isinstance(v[0], str) else ""
+    years = set()
+    for k in ("issued", "published-print", "published-online", "published"):
+        parts = (msg.get(k) or {}).get("date-parts") if isinstance(msg.get(k), dict) else None
+        if isinstance(parts, list) and parts and isinstance(parts[0], list) and parts[0] and isinstance(parts[0][0], int):
+            years.add(str(parts[0][0]))
+    authors = msg.get("author") if isinstance(msg.get("author"), list) else []
+    a0 = authors[0] if authors and isinstance(authors[0], dict) else {}
+    return {"source": f"Crossref, doi {doi}", "title": first(msg.get("title")),
+            "subtitle": first(msg.get("subtitle")), "family": a0.get("family") if isinstance(a0.get("family"), str) else "",
+            "years": years}
+
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+def arxiv_records(ids):
+    """{id: record} for one batch of arXiv ids (versions dropped)."""
+    import xml.etree.ElementTree as ET
+    q = urllib.parse.urlencode({"id_list": ",".join(ids), "max_results": str(len(ids))})
+    try:
+        body = http_get(f"{ARXIV_API}?{q}", "application/atom+xml")
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429, 503):
+            raise Blocked(f"arXiv answered HTTP {e.code}")
+        return {i: {"error": f"could not check (HTTP {e.code})"} for i in ids}
+    if b"<!DOCTYPE" in body[:2048].upper():
+        return {i: {"error": "could not check (unexpected answer)"} for i in ids}
+    try:
+        feed = ET.fromstring(body)
+    except ET.ParseError:
+        return {i: {"error": "could not check (unexpected answer)"} for i in ids}
+    out = {}
+    for e in feed.findall(ATOM + "entry"):
+        m = re.search(r"(\d{4}\.\d{4,5})(v\d+)?$", (e.findtext(ATOM + "id") or "").strip())
+        title = " ".join((e.findtext(ATOM + "title") or "").split())
+        if not m or title == "Error":
+            continue
+        name = (e.find(ATOM + "author/" + ATOM + "name") is not None and e.findtext(ATOM + "author/" + ATOM + "name")) or ""
+        out[m.group(1)] = {"source": f"arXiv {m.group(1)}", "title": title, "subtitle": "",
+                           "family": name.split()[-1] if name.split() else "",
+                           "years": {y for y in [year_of(e.findtext(ATOM + "published") or "")] if y}}
+    return {i: out.get(i, {"error": "could not check (arXiv returned no record for this id)"}) for i in ids}
+
+
+def title_words(text):
+    """Folded title words, with a plural 's' dropped, so 'Model' and 'Models' agree."""
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in fold(text)}
+
+
+def title_match(bib_title, rec):
+    """Whether the titles share at least 80% of their words (with or without the subtitle)."""
+    b = title_words(bib_title)
+    if not b or not rec["title"]:
+        return True
+    best = 0.0
+    for t in (rec["title"], f"{rec['title']} {rec['subtitle']}"):
+        s = title_words(t)
+        if s:
+            best = max(best, len(b & s) / len(b | s))
+    return best >= 0.8
+
+
+def compare(entry, rec, via_arxiv_bib):
+    """Problems (strings) between a bib entry and a fetched record."""
+    f, probs = entry["fields"], []
+    year = year_of(f.get("year", "")) or year_of(f.get("date", ""))
+    if year and rec["years"] and year not in rec["years"]:
+        note = " (preprint vs published year?)" if via_arxiv_bib or rec["source"].startswith("arXiv") else ""
+        probs.append(f"year {year}, record says {', '.join(sorted(rec['years']))}{note}")
+    name, org = first_author(entry)
+    fam = fold(rec["family"])
+    if name and not org and fam and not set(t for t in fam if len(t) > 1) & set(fold(name)):
+        probs.append(f"first author \u201c{shown(name)}\u201d, record says \u201c{shown(rec['family'])}\u201d")
+    if not title_match(f.get("title", ""), rec):
+        full = rec["title"] + (f": {rec['subtitle']}" if rec["subtitle"] else "")
+        probs.append(f"title \u201c{shown(f.get('title', ''))}\u201d, record says \u201c{shown(full)}\u201d")
+    return probs
+
+
+def online_checks(keys, entries, clock=None, sleep=None):
+    """[(key, problem)] for cited entries with a DOI or arXiv id, and the number of ids sent."""
+    import time
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    start, found, sent = clock(), [], 0
+    crossref, arxiv = [], []
+    for k in keys:
+        e = entries.get(k)
+        if e is None:
+            continue
+        doi, ax, _ = ids_of_bib(e)
+        doi = bib_doi(e) or doi
+        m = re.fullmatch(r"10\.48550/arxiv\.(\d{4}\.\d{4,5})", doi)
+        if m:
+            arxiv.append((k, m.group(1)))
+        elif doi:
+            crossref.append((k, doi))
+        elif ax:
+            arxiv.append((k, ax))
+    stopped = None
+    for i, (k, doi) in enumerate(crossref):
+        if i and not stopped:
+            sleep(0.25)  # Crossref's public pool: 5 lookups a second, one at a time
+        if stopped or clock() - start > ONLINE_BUDGET:
+            found.append((k, f"could not check ({stopped or 'time limit'})"))
+            continue
+        sent += 1
+        try:
+            rec = crossref_record(doi)
+        except Blocked as e:
+            stopped = str(e)
+            found.append((k, f"could not check ({stopped})"))
+            continue
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            rec = {"error": f"could not check ({shown(getattr(e, 'reason', e))})"}
+        found += [(k, rec["error"])] if "error" in rec else [(k, f"{rec['source']}: {p}") for p in compare(entries[k], rec, bool(ids_of_bib(entries[k])[1]))]
+    stopped = None
+    for b in range(0, len(arxiv), ARXIV_BATCH):
+        batch = arxiv[b:b + ARXIV_BATCH]
+        if (b or crossref) and not stopped:
+            sleep(3)  # arXiv: one request every three seconds
+        if stopped or clock() - start > ONLINE_BUDGET:
+            found += [(k, f"could not check ({stopped or 'time limit'})") for k, _ in batch]
+            continue
+        sent += len(batch)
+        try:
+            recs = arxiv_records(sorted({a for _, a in batch}))
+        except Blocked as e:
+            stopped = str(e)
+            found += [(k, f"could not check ({stopped})") for k, _ in batch]
+            continue
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e))})"} for _, a in batch}
+        for k, a in batch:
+            rec = recs[a]
+            found += [(k, rec["error"])] if "error" in rec else [(k, f"{rec['source']}: {p}") for p in compare(entries[k], rec, True)]
+    return found, sent, len(crossref), len(arxiv)
+
+
 def cmd_bib(args, root, cfg):
     rows = load_json(root, "rows.json", "rows")["rows"]
     entries = load_bibs(root, cfg)
+    keys = sorted({r["key"] for r in rows})
     problems = []
-    for key in sorted({r["key"] for r in rows}):
+
+    def add(key, kind, problem):
+        e = entries.get(key)
+        problems.append({"key": key, "type": "@" + e["type"] if e else "-", "file": e["file"] if e else "-",
+                         "kind": kind, "problem": problem})
+
+    for key in keys:
         e = entries.get(key)
         if e is None:
-            problems.append({"key": key, "type": "-", "file": "-", "problem": "not in any configured bib file"})
+            add(key, "fields", "not in any configured bib file")
             continue
         miss = missing_fields(e)
         if miss:
-            problems.append({"key": key, "type": "@" + e["type"], "file": e["file"],
-                             "problem": "missing " + ", ".join(miss)})
+            add(key, "fields", "missing " + ", ".join(miss))
+    log = read_log(root)
+    if log is None:
+        print(f"WARN  no {LOG_PATH}: cannot check where the cited entries came from")
+    else:
+        for key in keys:
+            if key not in entries:
+                continue
+            if key not in log:
+                add(key, "log", f"no row in {LOG_PATH}")
+            elif not log[key]:
+                add(key, "log", f"its row in {LOG_PATH} has no identifier")
+    sent = 0
+    if args.online:
+        found, sent, n_cr, n_ax = online_checks(keys, entries)
+        for key, problem in found:
+            add(key, "online", problem)
+        print(f"ONLINE sent {n_cr} DOI(s) to api.crossref.org and {n_ax} arXiv id(s) to export.arxiv.org")
     save_json(root, "bib.json", problems)
     for p in problems:
         print(f"BIB   {p['key']} ({p['type']}, {p['file']}): {p['problem']}")
-    print(f"COUNT bib_problems={len(problems)}")
+    n = {k: sum(1 for p in problems if p["kind"] == k) for k in ("fields", "log", "online")}
+    print(f"COUNT bib_problems={len(problems)} fields={n['fields']} log={n['log']} "
+          + (f"online={n['online']}" if args.online else "online=off"))
 
 
 def source_note(s):
@@ -1131,7 +1424,8 @@ def main(argv=None):
     p = sub.add_parser("rows")
     p.add_argument("--section")
     p.add_argument("--json", action="store_true")
-    sub.add_parser("bib")
+    p = sub.add_parser("bib")
+    p.add_argument("--online", action="store_true")
     p = sub.add_parser("fetch")
     p.add_argument("--text-dir")
     p = sub.add_parser("verify")
