@@ -1133,9 +1133,12 @@ class Blocked(Exception):
 
 
 class SameHostRedirects(urllib.request.HTTPRedirectHandler):
-    """Follow a redirect only to the same host, so a lookup never goes anywhere else."""
+    """Follow a redirect only to the same scheme, host and port, so a lookup never goes anywhere else."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
+        def where(u):
+            p = urllib.parse.urlsplit(u)
+            return p.scheme, p.hostname, p.port
+        if where(newurl) != where(req.full_url):
             raise urllib.error.HTTPError(newurl, code, "redirect to another host", headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -1146,8 +1149,9 @@ def http_get(url, accept):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
     start, chunks, size = time.monotonic(), [], 0
     with urllib.request.build_opener(SameHostRedirects).open(req, timeout=REQUEST_TIMEOUT) as r:
+        read = getattr(r, "read1", r.read)  # read1 returns what has arrived, so a slow server can't stall a read
         while True:
-            chunk = r.read(65536)
+            chunk = read(65536)
             if not chunk:
                 break
             chunks.append(chunk)
@@ -1325,6 +1329,9 @@ def online_checks(keys, entries, clock=None, sleep=None):
         if stopped:
             found.append((k, "unchecked", f"could not check ({stopped})"))
             continue
+        if ".." in urllib.parse.unquote(doi).split("/"):
+            found.append((k, "doi", "DOI has a '..' part: check it"))
+            continue
         sent_cr.add(doi)
         try:
             rec = crossref_record(doi)
@@ -1337,26 +1344,31 @@ def online_checks(keys, entries, clock=None, sleep=None):
         done[doi] = rec
         found += result(k, rec, bool(ids_of_bib(entries[k])[1]))
     stopped = over(None)
-    for b in range(0, len(arxiv), ARXIV_BATCH):
-        batch = arxiv[b:b + ARXIV_BATCH]
+    keys_of = {}
+    for k, a in arxiv:
+        keys_of.setdefault(a, []).append(k)
+    ids = sorted(keys_of)  # each arXiv id asked once, even when cited under several keys
+    for b in range(0, len(ids), ARXIV_BATCH):
+        batch = ids[b:b + ARXIV_BATCH]
         stopped = over(stopped)
         if not stopped and (b or sent_cr):
             sleep(3)  # arXiv: one request every three seconds
             stopped = over(stopped)
         if stopped:
-            found += [(k, "unchecked", f"could not check ({stopped})") for k, _ in batch]
+            found += [(k, "unchecked", f"could not check ({stopped})") for a in batch for k in keys_of[a]]
             continue
-        sent_ax.update(a for _, a in batch)
+        sent_ax.update(batch)
         try:
-            recs = arxiv_records(sorted({a for _, a in batch}))
+            recs = arxiv_records(batch)
         except Blocked as e:
             stopped = str(e)
-            found += [(k, "unchecked", f"could not check ({stopped})") for k, _ in batch]
+            found += [(k, "unchecked", f"could not check ({stopped})") for a in batch for k in keys_of[a]]
             continue
         except Exception as e:  # any network or parsing failure: this batch not checked, the rest go on
-            recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"} for _, a in batch}
-        for k, a in batch:
-            found += result(k, recs[a], True)
+            recs = {a: {"error": f"could not check ({shown(getattr(e, 'reason', e) or type(e).__name__)})"} for a in batch}
+        for a in batch:
+            for k in keys_of[a]:
+                found += result(k, recs[a], True)
     return found, len(sent_cr) + len(sent_ax), len(sent_cr), len(sent_ax)
 
 

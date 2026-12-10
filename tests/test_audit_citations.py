@@ -1012,6 +1012,12 @@ class Online(unittest.TestCase):
         found, sent, n_cr, n_ax = self.run_checks(entries)
         self.assertEqual((sent, n_cr, n_ax, found), (1, 1, 0, []))
         self.assertEqual(sum(1 for c in self.calls if c.startswith(ac.CROSSREF)), 1)
+        self.calls = []
+        self.answers = {ac.ARXIV_API: ARXIV_FEED}
+        entries = {f"k{i:03}": entry(eprint="2401.00001" if i % 2 else f"2401.{i:05}", title="X") for i in range(120)}
+        found, sent, n_cr, n_ax = self.run_checks(entries)
+        self.assertEqual(n_ax, 61)
+        self.assertEqual(len(self.calls), 2)
 
     def test_versioned_and_encoded_ids(self):
         self.answers = {ac.CROSSREF: self.crossref(), ac.ARXIV_API: ARXIV_FEED}
@@ -1097,9 +1103,15 @@ class Online(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             h.redirect_request(req, None, 302, "Found", {}, "https://elsewhere.example/x")
         self.assertIsNotNone(h.redirect_request(req, None, 302, "Found", {}, "https://api.crossref.org/works/10.5555/b"))
+        for bad in ("http://api.crossref.org/works/x", "https://api.crossref.org:8443/works/x", "https://u@evil.example/x"):
+            with self.assertRaises(urllib.error.HTTPError):
+                h.redirect_request(req, None, 302, "Found", {}, bad)
 
     def test_hostile_inputs(self):
         self.assertEqual(ac.crossref_record("10.1/../../members")["kind"], "doi")
+        self.answers = {}
+        found, sent, *_ = self.run_checks({"a": entry(doi="10.1/%2e%2e/members", title="T")})
+        self.assertEqual((sent, found[0][1]), (0, "doi"))
         body = b"<?xml version='1.0'?><!-- " + b"x" * 3000 + b" --><!DOCTYPE f [<!ENTITY a 'b'>]><feed/>"
         self.answers = {ac.ARXIV_API: body}
         self.assertEqual(ac.arxiv_records(["2401.00001"])["2401.00001"]["error"], "could not check (unexpected answer)")
