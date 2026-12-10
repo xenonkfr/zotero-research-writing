@@ -6,8 +6,8 @@ that holds research.config.json. Exit code 1 if any FAIL (2 for a bad
 command line, including an unknown option). --json prints one JSON object
 instead of the text report. Stdlib only.
 The checker reads only the files listed in the config (docs, bibs, tex) and
-the files those tex files \\input or \\include; checks/ is never read unless
-someone lists it.
+the files those tex files \\input or \\include, plus the open-items register
+(open_items); checks/ is never read unless someone lists it.
 
 Citation format:  [Name](url) [@key, location]
 
@@ -21,6 +21,8 @@ research.config.json keys used here:
   strict                (opt-in) true: a citation with no location is a FAIL, not backlog
   results, sources      (opt-in) paths the paper draws on; a path that is set but
                         missing is a WARN. Their contents are not read.
+  open_items            path of the open-items register (default "open-items.md");
+                        "" or false turns the open-items reading and report off
 Other keys (plan, paper, zotero, ...) are ignored.
 
 A line with ✓ in a verified_claim_docs file needs a [@key], a non-citation link,
@@ -43,6 +45,20 @@ Tex rules (only when "tex" is non-empty):
   - Limits: the scan is line-based, so a "%" inside \\url{...} or verbatim starts a
     comment, and cites inside \\iffalse or comment environments still count. Other
     commands (\\citealp, \\parencite, \\textcite, ...) are not checked.
+
+Open items (never a FAIL; the exit code does not change because of them):
+  - "% TODO method [OI-3]: ..." and "% TODO results [OI-3]: ..." markers name an
+    item of the register by id. Any "% TODO <kind>" comment with an id is listed,
+    and so is every method or results marker without one. Ids may stand anywhere
+    in the comment, several per comment; case and spaces do not matter and OI-03
+    is read as OI-3. "% TODO cite" is still a FAIL, with or without an id.
+  - The register is a Markdown table with ID and State columns. States: open,
+    needs-author, needs-run, needs-decision, closed. A marker naming an id that
+    is not in the register, or is closed there, is a WARN, as are a duplicate id,
+    an unknown state, a register with no such table, one that is not valid UTF-8
+    and a path outside the project. A missing register is a WARN only when a
+    marker carries an id. With no register and no id nothing is printed.
+  - It cannot tell whether an id was reused after its row was deleted.
 """
 import argparse
 import bisect
@@ -69,6 +85,11 @@ TEX_CITE = re.compile(r"\\(cite|citep|citet|citeauthor|nocite)\*?\s*((?:\[[^\]]*
 TEX_OPT = re.compile(r"\[([^\]]*)\]")
 TEX_INPUT = re.compile(r"\\(?:input|include)\s*\{([^}]*)\}")
 TODO_CITE = re.compile(r"%\s*TODO\s+cite", re.I)
+TODO_MARK = re.compile(r"%\s*TODO\s+([A-Za-z]\w{0,19})", re.I)
+OI_ID = re.compile(r"\[\s*OI-(\d+)\s*\]", re.I)
+OI_ROW = re.compile(r"OI-(\d+)", re.I)
+OI_STATES = ("open", "needs-author", "needs-run", "needs-decision", "closed")
+OI_DEFAULT = "open-items.md"
 
 
 class ConfigError(Exception):
@@ -120,9 +141,17 @@ def load_config(root):
     if not isinstance(sources, dict) or not all(
             isinstance(v, list) and all(isinstance(x, str) for x in v) for v in sources.values()):
         raise ConfigError(f'{CONFIG_NAME}: "sources" must be an object of string lists')
+    open_items = cfg.get("open_items")
+    if open_items is None:
+        open_items = OI_DEFAULT
+    elif open_items is False:
+        open_items = ""
+    elif not isinstance(open_items, str):
+        raise ConfigError(f'{CONFIG_NAME}: "open_items" must be a string')
     docs = cfg.get("docs", ["plan.md", "verification.md"])
     tex = cfg.get("tex") or []
     return {
+        "open_items": open_items,
         "results": results,
         "sources": sources,
         "docs": docs,
@@ -222,6 +251,16 @@ def scan_tex(root, path, entries, state):
             if m:
                 rest = ("%" + com)[m.end():].strip().lstrip(":").strip()
                 state["fails"].append(f"{rel}:{n}: TODO cite marker: {rest}")
+            mk = TODO_MARK.search("%" + com)
+            if mk:
+                kind = mk.group(1).lower()
+                ids = []
+                for i in OI_ID.finditer(com):
+                    oid = f"OI-{int(i.group(1))}"
+                    if oid not in ids:
+                        ids.append(oid)
+                if ids or kind in ("method", "results"):
+                    state["markers"].append({"file": rel, "line": n, "kind": kind, "ids": ids})
     text = "\n".join(code)
     starts = [0]
     for c in code[:-1]:
@@ -275,6 +314,85 @@ def scan_tex(root, path, entries, state):
             state["used"].add(key)
             if located is not None and key not in located:
                 state["no_loc"].append(f"{rel}:{start}: {key}")
+
+
+def read_register(root, rel):
+    """(status, items, warns) for the register at rel. Status: off, missing, unreadable, ok.
+
+    items is a list of {"id", "state", "line"}; an unknown state counts as open."""
+    if not rel:
+        return "off", [], []
+    path = (root / rel).resolve()
+    try:
+        path.relative_to(root.resolve())
+    except ValueError:
+        return "unreadable", [], [f"open_items: {rel} is outside the project"]
+    if not path.is_file():
+        return "missing", [], []
+    text = read_utf8(path)
+    if text is None:
+        return "unreadable", [], [f"{rel}: not valid UTF-8 (save the file as UTF-8)"]
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    items, warns, first, col = [], [], {}, None
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = re.split(r"(?<!\\)\|", line)[1:]
+        if cells and not cells[-1].strip():
+            cells.pop()
+        cells = [c.strip() for c in cells]
+        head = [c.lower() for c in cells]
+        if head and head[0] == "id" and "state" in head:
+            col = head.index("state")
+            continue
+        m = OI_ROW.fullmatch(cells[0].replace("`", "").replace("*", "").strip()) if cells and col is not None else None
+        if not m:
+            continue
+        oid = f"OI-{int(m.group(1))}"
+        if oid in first:
+            warns.append(f"{rel}:{n}: duplicate id {oid} (first on line {first[oid]})")
+            continue
+        first[oid] = n
+        raw = cells[col] if col < len(cells) else ""
+        state = raw.lower()
+        if state not in OI_STATES:
+            shown = f' unknown state "{raw}"' if re.fullmatch(r"[A-Za-z][\w-]{0,29}", raw) else " no valid state"
+            warns.append(f"{rel}:{n}: {oid} has{shown} (use open, needs-author, needs-run, needs-decision or closed)")
+            state = "open"
+        items.append({"id": oid, "state": state, "line": n})
+    if col is None:
+        return "unreadable", [], [f"{rel}: no table with ID and State columns"]
+    return "ok", items, warns
+
+
+def open_items_report(rel, status, items, markers):
+    """(warns, INFO text lines, JSON object) for the open-items part of the report."""
+    warns = []
+    tagged = [m for m in markers if m["ids"]]
+    if status == "missing" and tagged:
+        warns.append(f"open_items: {rel} not found")
+    state_of = {i["id"]: i["state"] for i in items}
+    lines = []
+    if status == "ok":
+        for m in tagged:
+            for oid in m["ids"]:
+                if oid not in state_of:
+                    warns.append(f"{m['file']}:{m['line']}: TODO marker names {oid}, which is not in {rel}")
+                elif state_of[oid] == "closed":
+                    warns.append(f"{m['file']}:{m['line']}: TODO marker names {oid}, which is closed in {rel}")
+        if items or markers:
+            counts = {s: sum(1 for i in items if i["state"] == s) for s in OI_STATES}
+            n_open = len(items) - counts["closed"]
+            kinds = ", ".join(f"{counts[s]} {s}" for s in ("needs-author", "needs-run", "needs-decision", "open") if counts[s])
+            lines.append(f"INFO  {n_open} open items{f' ({kinds})' if n_open else ''}, {counts['closed']} closed; "
+                         f"{len(markers)} TODO markers:")
+            for m in markers:
+                ids = " ".join(f"[{oid}]" for oid in m["ids"]) or "(no id)"
+                lines.append(f"       {m['file']}:{m['line']}: {m['kind']} {ids}")
+    data = {"register": rel if status == "ok" else None, "items": items if status == "ok" else [], "markers": markers}
+    return warns, lines, data
 
 
 def stop(message, code, as_json):
@@ -364,13 +482,17 @@ def main(argv):
                 if not ok and not line.startswith(cfg["exempt_prefixes"]):
                     fails.append(f"{where}: ✓ claim with no [@key] or {pointer_name} pointer")
 
-    tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc}
+    tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc, "markers": []}
     for rel in cfg["tex"]:
         path = root / rel
         if path.is_file():
             scan_tex(root, path, entries, tex)
         else:
             fails.append(f"{rel}: tex missing")
+
+    status, oi_items, oi_warns = read_register(root, cfg["open_items"])
+    more_warns, oi_lines, oi_data = open_items_report(cfg["open_items"], status, oi_items, tex["markers"])
+    warns.extend(oi_warns + more_warns)
 
     if cfg["strict"]:
         fails.extend(f"{x}: citation has no location (strict)" for x in no_loc)
@@ -387,6 +509,7 @@ def main(argv):
             "warns": warns,
             "no_location": no_loc,
             "uncited": unused,
+            "open_items": oi_data,
         }, ensure_ascii=False, indent=2))
         return 1 if fails else 0
     print(f"bib entries: {len(entries)} ({', '.join(cfg['bibs'])})")
@@ -398,6 +521,8 @@ def main(argv):
     for x in no_loc:
         print("      ", x)
     print(f"INFO  {len(unused)} bib entries never cited: {', '.join(unused) or '-'}")
+    for x in oi_lines:
+        print(x)
     for f in fails:
         print("FAIL ", f)
     print("RESULT:", "FAIL" if fails else "PASS")

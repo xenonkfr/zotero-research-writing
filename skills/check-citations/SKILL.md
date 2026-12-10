@@ -35,6 +35,7 @@ Use `python3` if `python` is not found. The script needs only the standard libra
   - **`<rel>: tex missing`**: a file in `tex` does not exist. Fix the path in `research.config.json`, or create the file if it is meant to exist.
   - **`<entry>: citation has no location (strict)`**: `strict` is true, so the backlog is a FAIL. Open each source and add the location (Markdown `[@key, loc]`, or a tex comment or `\cite[loc]{key}`).
 - `WARN` lines: report them. A URL that differs from the bib URL needs a fix only if the link is wrong. `\input target not found: x` means a file named in `\input` or `\include` is missing; check the path.
-- `INFO` backlog (citations without a location, in Markdown or tex): fix only if `$ARGUMENTS` contains `--fix`, by opening each source and adding the location.
+  - **open-items WARN lines** (`TODO marker names OI-7, which is not in open-items.md`, `... which is closed in ...`, duplicate id, unknown state, `no table with ID and State columns`, `open_items: ... not found`): they never fail the check or block a commit. For an unknown id, add the row to the register or correct the id in the marker; for a closed id, remove the marker or reopen the item. Never delete a marker only to silence a warning. Format: `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/open-items-format.md`.
+- `INFO` backlog (citations without a location, in Markdown or tex): fix only if `$ARGUMENTS` contains `--fix`, by opening each source and adding the location. The open-items block (`INFO  n open items (...)`) reports counts and lists the `% TODO` markers; show the markers listed as `(no id)` to the user, and do not change the register or the tex for them unless asked.
 
 Never edit files in `checks/`. Rerun until PASS, then report.

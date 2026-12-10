@@ -37,7 +37,7 @@ Do not write LaTeX. Do not edit any plan section except `## Paper outline`.
 2. Base every point on the plan doc, the results file or a cited source. Do not add claims the plan does not support.
 3. If `paper.page_limit` is set, size the plan to fit it.
 4. Keep the plan's limitations. Give them a place, usually the Discussion.
-5. If the plan or the user asks for experiments that do not exist, do not plan results for them. Log them in `decisions.md` as open items.
+5. If the plan or the user asks for experiments that do not exist, do not plan results for them. Log them as items in the open-items register (`open-items.md`, format in `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/open-items-format.md`), creating it from `${CLAUDE_PLUGIN_ROOT}/templates/open-items.md` if it does not exist. `decisions.md` gets a row only for a decision, and the row names the id.
 
 ## 3. Plan the figures
 
@@ -59,7 +59,7 @@ Zotero tools are named here in short form. The full tool name is `mcp__plugin_zo
 
 1. If `## Paper outline` exists, use Edit to change only the parts that need it. If not, add it at the end of the plan doc. Never rewrite other sections.
 2. Add one row to `decisions.md`: date, what changed in the outline, why.
-3. Show `git diff` for the plan doc and `decisions.md`.
+3. Show `git diff` for the plan doc and `decisions.md`, and the diff of the open-items register. If this run created the register (that needs Write, so it shows the normal permission prompt), say so in the report and show its content.
 
 ## 6. Check and report
 

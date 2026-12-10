@@ -55,6 +55,7 @@ What it creates:
 | `research.config.json` | All project settings. Every command reads it first |
 | `plan.md` | The research plan: problem, related work, questions, contributions, method, evaluation. The single source of truth |
 | `decisions.md` | One dated row per decision, with the reason |
+| `open-items.md` | The open-items register: one row per thing the paper still needs, with a stable id such as `OI-3` |
 | `verification.md` | Dated fact-check passes on the plan |
 | `checks/` | One file per gap check. Never edited after commit |
 | `bib/references_papers.bib`, `bib/references_web.bib` | BibTeX, built from fetched metadata |
@@ -121,6 +122,7 @@ It shows the old and new name and key, waits for your yes, edits only the `zoter
 | Reviews | `reviews/YYYY-MM-DD.md` | fixed | `/mock-review` | `/revise` |
 | Citation audits | `audits/YYYY-MM-DD.md`, cached text in `audits/.cache/` (ignored by git) | `audit.section` | `/audit-citations` | you, `/revise` |
 | Revision log | `worklog.md` | fixed | `/revise` | `/revise` |
+| Open items | `open-items.md` | `open_items` | `/revise`, `/draft-section`, `/outline`, you | the checker, `/revise` |
 | Gap checks | `checks/YYYY-MM-DD-<topic>.md` | fixed | `/find-gap` | `/ingest-check`, `/add-papers` |
 | Bib entries | `bib/*.bib`, `references.bib` | `bibs` | `/add-papers` | the checker, every writing command |
 | Source PDFs | The Zotero collection and `zotero.pdf_folder` | `zotero` | Zotero desktop (Find Available PDFs) | every command that cites |
@@ -206,7 +208,7 @@ Then:
 4. **`/draft-section <name>`** writes one section, inside that section only. It cites only keys in the bib, writes a `% [@key, location]` comment beside each `\cite`, and copies numbers only from the results file. Repeat per section.
 5. **`/mock-review`** writes a critical review to `reviews/<date>.md`. It cannot edit the paper.
    - **`/audit-citations`** (optional, any time after drafting) checks the cites in one section against the cited PDFs. It lists the cited sentences, asks before reading (one agent per cited paper, so it uses tokens), has each agent propose a quote, checks every quote against the PDF text with a script, and writes `audits/<date>.md`: bib entry problems (missing fields; no row or no identifier in `bib/bib_verification_log.md`, checked for bib files that have at least one logged entry, with one note for a bib file that has none or a project with no log; with `/audit-citations --online`, a year, first author or title that differs from the Crossref or arXiv record for the entry's exact DOI or arXiv id; the online check sends only those ids and starts no new request after about 90 seconds; a DOI not in Crossref is listed to check that it opens, and entries it could not check are listed but not counted), then cites with no supporting quote, then cites whose paper has no text (`Zotero not running`, `Zotero local API error <code>`, `no Zotero item`, `not in the project's Zotero collection`, `no PDF`, `no full text`, or `truncated` when the quote is not in the pages Zotero indexed), then quotes found. A found quote is not proof of support: read it against the sentence. One quote may back only one of several claims in the sentence; found rows where the agent named parts of the sentence the quote does not cover come first, with those parts shown as the sentence's own words (each a run of whole words of the sentence; a note says when the sentence also cites other papers and how many offered pieces were dropped; but chosen by the model and not a full list; it misses some claims and occasionally flags one the quote does back, so treat them as pointers to read, not verdicts). It does not detect a source that qualifies the quote elsewhere. Fix what it finds by hand or with `/revise`, then run it again; each run starts from scratch and writes a new report (`-2`, `-3` on the same day). It looks for each paper only in the project's Zotero collection (and its subcollections), by citation key, else by the bib entry's DOI, arXiv id or title; a cited paper missing from the collection shows as `not in the project's Zotero collection`, which usually means it was added outside `/add-papers`. It reads `\cite`, natbib (`\citep`, `\citet`, `\citealp`) and biblatex (`\parencite`, `\textcite`, `\autocite`) commands. Set the section with `"audit": {"section": "Background"}` in `research.config.json` or `/audit-citations --section Background`.
-6. **`/revise reviews/<date>.md`** answers one review with targeted edits, shows the diff, and logs every change in `worklog.md`. Requests it cannot meet (an experiment you did not run) go in `decisions.md`, not into the paper.
+6. **`/revise reviews/<date>.md`** answers one review with targeted edits, shows the diff, and logs every change in `worklog.md`. Requests it cannot meet (an experiment you did not run) go into `open-items.md` under a stable id, not into the paper. A point that repeats an open item is added to that item and is not logged again; a point that only resembles an item becomes a new one marked `near OI-n`. The plan table has an `OI` column that shows each match, so check it there. Claude does the matching and can be wrong; a wrong match changes only the register and the worklog, both in the diff you accept or revert.
 7. **`/format-check`** compiles, checks the log, the page limit and anonymity, and fixes layout only.
 
 Steps 5 and 6 can repeat. All of these are commands you start; Claude does not start them on its own. Each one runs the checker at the end and none of them commits unless you ask.
@@ -218,8 +220,19 @@ Markers the commands leave for you:
 | Marker in the `.tex` | Meaning | How to clear it |
 | --- | --- | --- |
 | `% TODO cite: Author (Exact Title)` | A source that is not in the bib. The checker FAILS on it | `/add-papers`, then redraft that citation |
-| `% TODO results: ...` | A number the results file does not hold | Add the row to `results.md`, then redraft |
-| `% TODO method: ...` | A method detail neither the plan nor `sources.method` states | Write it there, then redraft |
+| `% TODO results [OI-n]: ...` | A number the results file does not hold | Add the row to `results.md`, then redraft |
+| `% TODO method [OI-n]: ...` | A method detail neither the plan nor `sources.method` states | Write it there, then redraft |
+
+The `[OI-n]` names the item's row in `open-items.md`. In a project with that file the checker lists the markers and counts the open items:
+
+```
+INFO  3 open items (1 needs-author, 1 needs-run, 1 open), 2 closed; 3 TODO markers:
+       main.tex:95: method [OI-1]
+       main.tex:162: results [OI-2] [OI-5]
+       main.tex:177: method (no id)
+```
+
+A marker that names an id missing from the register or closed there gets a WARN line. These warnings never block a commit. To give an older marker an id, add a row for it to `open-items.md` and write the id into the marker by hand (`% TODO method [OI-4]: ...`); `/revise` also adds the id when it links a review point to the marker. The checker cannot tell whether an id was reused after its row was deleted. The register is a normal tracked file that shows what the paper still lacks: if your paper repo is public, so is that list.
 
 ## 7. Adopt an existing paper repo
 

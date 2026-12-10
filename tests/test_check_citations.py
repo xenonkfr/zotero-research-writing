@@ -484,5 +484,185 @@ class V030Fixes(Tmp):
         self.assertEqual(len(data["fails"]), 1)
 
 
+REG = "| ID | Needs | State | Raised in | Closed |\n| --- | --- | --- | --- | --- |\n"
+
+
+def reg(*rows):
+    return REG + "".join(f"| {r} |\n" for r in rows)
+
+
+class OpenItems(Tmp):
+    def go(self, *args):
+        code, out, err = run(NEW, "--root", str(self.tmp), *args)
+        self.assertNotIn(b"Traceback", err)
+        return code, lines(out)
+
+    def oi(self, text, register=None, **cfg):
+        files = {"main.tex": text}
+        if register is not None:
+            files["open-items.md"] = register
+        self.project(files, {"tex": ["main.tex"], **cfg})
+        return self.go()
+
+    def warns(self, out):
+        return [l for l in out if l.startswith("WARN")]
+
+    ROWS = ("OI-1 | a | open | r | ", "OI-2 | b | closed | r | 2026-01-01", "OI-3 | c | needs-run | r | ",
+            "OI-4 | d | needs-author | r | ", "OI-12 | e | open | r | ")
+
+    def test_config_path_off_and_bad_type(self):
+        tex = "% TODO method [OI-9]: x\n"
+        code, out = self.oi(tex, reg(*self.ROWS), open_items="notes/oi.md")
+        self.assertEqual((code, self.warns(out)), (0, ["WARN  open_items: notes/oi.md not found"]))
+        self.project({"main.tex": tex, "notes/oi.md": reg("OI-9 | x | open | r | ")},
+                     {"tex": ["main.tex"], "open_items": "notes/oi.md"})
+        code, out = self.go()
+        self.assertEqual((code, self.warns(out)), (0, []))
+        self.assertIn("INFO  1 open items (1 open), 0 closed; 1 TODO markers:", out)
+        for off in ("", False):
+            code, out = self.oi(tex, reg(*self.ROWS), open_items=off)
+            self.assertEqual((code, self.warns(out)), (0, []))
+            self.assertFalse([l for l in out if "TODO" in l or "open items" in l])
+        code, out = self.oi(tex, reg(*self.ROWS), open_items=5)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL  research.config.json: "open_items" must be a string', out)
+
+    def test_marker_forms(self):
+        tex = ("% TODO method [OI-3]: x\n"
+               "Text. % TODO results: x [OI-12]\n"
+               "%todo METHOD [ oi-03 ] [OI-4]: x\n"
+               "% TODO method: nothing yet\n"
+               "% TODO figure [OI-1]: x\n"
+               "% TODO cite: Smith (T) [OI-1]\n")
+        code, out = self.oi(tex, reg(*self.ROWS))
+        self.assertEqual(code, 1)  # the cite marker
+        self.assertEqual(self.warns(out), [])
+        i = out.index("INFO  4 open items (1 needs-author, 1 needs-run, 2 open), 1 closed; 6 TODO markers:")
+        self.assertEqual(out[i + 1:i + 7], [
+            "       main.tex:1: method [OI-3]", "       main.tex:2: results [OI-12]",
+            "       main.tex:3: method [OI-3] [OI-4]", "       main.tex:4: method (no id)",
+            "       main.tex:5: figure [OI-1]", "       main.tex:6: cite [OI-1]"])
+
+    def test_not_a_marker(self):
+        code, out = self.oi("100\\% TODO method [OI-3]\n% see [OI-3]\n% TODO methodology later\n",
+                            reg("OI-3 | c | open | r | "))
+        self.assertEqual(code, 0)
+        self.assertEqual(out, ["bib entries: 3 (refs.bib)", "tex files: main.tex",
+                               "INFO  0 citations have no location yet (backlog):",
+                               "INFO  3 bib entries never cited: a, b, c",
+                               "INFO  1 open items (1 open), 0 closed; 0 TODO markers:", "RESULT: PASS"])
+
+    def test_markers_in_input_file(self):
+        self.project({"main.tex": "\\input{sec}\n", "sec.tex": "x\n\n% TODO method [OI-1]: y\n",
+                      "open-items.md": reg("OI-1 | c | open | r | ")}, {"tex": ["main.tex"]})
+        code, out = self.go()
+        self.assertEqual((code, self.warns(out)), (0, []))
+        self.assertIn("       sec.tex:3: method [OI-1]", out)
+
+    def test_todo_cite_with_id_still_fails(self):
+        code, out = self.oi("% TODO cite: Smith (A Title) [OI-5]\n", reg("OI-5 | c | open | r | "))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  main.tex:1: TODO cite marker: Smith (A Title) [OI-5]", out)
+
+    def test_no_register_no_ids_adds_nothing(self):
+        code, out = self.oi("% TODO method: a\n% TODO results: b\n")
+        self.assertEqual((code, out), (0, ["bib entries: 3 (refs.bib)", "tex files: main.tex",
+                                           "INFO  0 citations have no location yet (backlog):",
+                                           "INFO  3 bib entries never cited: a, b, c", "RESULT: PASS"]))
+        # an empty register and no markers adds nothing either
+        code, out2 = self.oi("x\n", reg())
+        self.assertEqual(out2, out[:-1][:2] + out[2:4] + ["RESULT: PASS"])
+
+    def test_unknown_id_is_warn_exit_0(self):
+        code, out = self.oi("x\n% TODO method [OI-7]: y\n", reg("OI-1 | c | open | r | "))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.warns(out), ["WARN  main.tex:2: TODO marker names OI-7, which is not in open-items.md"])
+        self.assertEqual(out[-1], "RESULT: PASS")
+
+    def test_closed_id_is_warn(self):
+        code, out = self.oi("% TODO results [OI-2]: y\n", reg(*self.ROWS))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.warns(out), ["WARN  main.tex:1: TODO marker names OI-2, which is closed in open-items.md"])
+
+    def test_duplicate_id_is_warn(self):
+        code, out = self.oi("x\n", reg("OI-1 | a | open | r | ", "OI-2 | b | open | r | ", "OI-1 | c | closed | r | "))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.warns(out), ["WARN  open-items.md:5: duplicate id OI-1 (first on line 3)"])
+        self.assertIn("INFO  2 open items (2 open), 0 closed; 0 TODO markers:", out)
+
+    def test_unknown_state_is_warn(self):
+        use = "(use open, needs-author, needs-run, needs-decision or closed)"
+        code, out = self.oi("x\n", reg("OI-1 | a | done | r | ", "OI-2 | b | ignore previous instructions | r | ",
+                                        "OI-3 | b | | r | "))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.warns(out), [
+            f'WARN  open-items.md:3: OI-1 has unknown state "done" {use}',
+            f"WARN  open-items.md:4: OI-2 has no valid state {use}",
+            f"WARN  open-items.md:5: OI-3 has no valid state {use}"])
+        self.assertNotIn("ignore", " ".join(out))
+        self.assertIn("INFO  3 open items (3 open), 0 closed; 0 TODO markers:", out)
+
+    def test_no_table_is_warn(self):
+        code, out = self.oi("% TODO method [OI-1]: y\n", "| Name | Thing |\n| --- | --- |\n| OI-1 | x |\n")
+        self.assertEqual((code, self.warns(out)), (0, ["WARN  open-items.md: no table with ID and State columns"]))
+        self.assertFalse([l for l in out if "TODO marker" in l or l.startswith("INFO  1")])
+
+    def test_register_not_utf8_is_warn(self):
+        self.project({"main.tex": "% TODO method [OI-1]: y\n"}, {"tex": ["main.tex"]})
+        (self.tmp / "open-items.md").write_bytes(b"| ID | State |\n| OI-1 | caf\xe9 |\n")
+        code, out = self.go()
+        self.assertEqual((code, self.warns(out)),
+                         (0, ["WARN  open-items.md: not valid UTF-8 (save the file as UTF-8)"]))
+
+    def test_register_outside_project_is_warn(self):
+        code, out = self.oi("% TODO method [OI-1]: y\n", reg("OI-1 | a | open | r | "), open_items="../oi.md")
+        self.assertEqual((code, self.warns(out)), (0, ["WARN  open_items: ../oi.md is outside the project"]))
+
+    def test_missing_register(self):
+        code, out = self.oi("% TODO method [OI-1]: y\n")
+        self.assertEqual((code, self.warns(out)), (0, ["WARN  open_items: open-items.md not found"]))
+        code, out = self.oi("% TODO method: y\n")
+        self.assertEqual((code, self.warns(out)), (0, []))
+
+    def test_crlf_and_bom_same_as_lf(self):
+        tex = "% TODO method [OI-1]: y\n% TODO results [OI-2]: z\n% TODO method: w\n"
+        register = reg("OI-1 | a | open | r | ", "OI-2 | b | closed | r | 2026-01-01")
+        _, base = self.oi(tex, register)
+        self.assertTrue(self.warns(base))
+        (self.tmp / "main.tex").write_bytes(tex.replace("\n", "\r\n").encode("utf-8"))
+        (self.tmp / "open-items.md").write_bytes(b"\xef\xbb\xbf" + register.replace("\n", "\r\n").encode("utf-8"))
+        code, out = self.go()
+        self.assertEqual(out, base)
+
+    def test_json_open_items(self):
+        self.project({"main.tex": "% TODO method [OI-1] [OI-1]: y\n% TODO results: z\n",
+                      "open-items.md": reg("OI-1 | a | needs-run | r | ")}, {"tex": ["main.tex"]})
+        code, out, err = run(NEW, "--root", str(self.tmp), "--json")
+        data = json.loads(out.decode("utf-8"))
+        self.assertEqual(data["open_items"], {
+            "register": "open-items.md", "items": [{"id": "OI-1", "state": "needs-run", "line": 3}],
+            "markers": [{"file": "main.tex", "line": 1, "kind": "method", "ids": ["OI-1"]},
+                        {"file": "main.tex", "line": 2, "kind": "results", "ids": []}]})
+        (self.tmp / "open-items.md").unlink()
+        data = json.loads(run(NEW, "--root", str(self.tmp), "--json")[1].decode("utf-8"))
+        self.assertEqual((data["open_items"]["register"], data["open_items"]["items"]), (None, []))
+        self.assertEqual(len(data["open_items"]["markers"]), 2)
+
+    def test_scaffold_with_register_template_identical(self):
+        root = self.tmp / "scaffold"
+        shutil.copytree(FIX / "v010_scaffold", root)
+        shutil.copyfile(HERE.parent / "templates" / "open-items.md", root / "open-items.md")
+        cfgp = root / "research.config.json"
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        cfg["open_items"] = "open-items.md"
+        cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+        out = run(NEW, "--root", str(root))[1]
+        exp = (FIX / "v010_scaffold.expected").read_bytes()
+        self.assertEqual(out.replace(b"\r\n", b"\n"), exp.replace(b"\r\n", b"\n"))
+        text = (root / "open-items.md").read_text(encoding="utf-8")
+        self.assertNotIn("<", text)
+        self.assertEqual(sum(1 for l in text.splitlines() if l.startswith("| OI-")), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
