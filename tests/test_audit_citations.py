@@ -216,8 +216,11 @@ class EndToEnd(Project):
             "r4": "improves recall on every benchmark",
             "r5": "this sentence is not in the soil chemistry text",
             "r99": "unknown row",
+            "\x1b[2Jr" + "9" * 40: "x",
         })
-        self.assertIn("WARN  quote for unknown row r99 ignored", out)
+        self.assertIn("WARN  quote for unknown row 'r99' ignored", out)
+        self.assertIn("WARN  quote for unknown row '\\x1b[2Jr999999999999999'... ignored", out)
+        self.assertNotIn("\x1b", out)
         self.assertIn("REPORT audits/2026-01-02.md", rep)
         text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
         self.assertIn("does not mean the source supports the sentence", text)
@@ -325,6 +328,19 @@ class MoreBib(Project):
         code, out = run(self.tmp, "bib")
         self.assertIn("bib_problems=0", out)
 
+    def test_crossref_chain_any_order(self):
+        # the child comes first, so its parent must be resolved before the child inherits
+        bib = ("@inproceedings{x, author={A}, title={T}, crossref={mid}}\n"
+               "@inproceedings{mid, crossref={top}}\n"
+               "@proceedings{top, title={Proc of Conf}, year={2020}}\n"
+               "@misc{loop1, crossref={loop2}}\n@misc{loop2, crossref={loop1}}\n")
+        (self.tmp / "refs.bib").write_text(bib, encoding="utf-8")
+        e = ac.load_bibs(self.tmp, {"bibs": ["refs.bib"]})
+        self.assertEqual(e["x"]["fields"]["year"], "2020")
+        self.assertEqual(e["x"]["fields"]["booktitle"], "Proc of Conf")
+        self.assertEqual(e["x"]["fields"]["title"], "T")  # own field wins
+        self.assertEqual(e["mid"]["fields"]["year"], "2020")
+
 
 class MoreQuotes(unittest.TestCase):
     ROWS = [{"id": "r1", "key": "k"}]
@@ -368,6 +384,11 @@ class Uncovered(unittest.TestCase):
     def test_strip_tex(self):
         self.assertEqual(ac.strip_tex(self.SENT),
                          'Smith et al. propose alpha beta gating , cut cost by 50% on tasks and report "no measurements" of latency.')
+
+    def test_escaped_dollar_is_not_math(self):
+        self.assertEqual(ac.strip_tex(r"costs \$5 to \$10 per run on $x$ tasks"), "costs $5 to $10 per run on tasks")
+        self.assertEqual(ac.strip_tex(r"a $\$x$ b \\ $y$ c"), "a b \\ c")
+        self.assertEqual(ac.mask(r"cost \$5. Next $a.b$ end."), r"cost \$5. Next xxxxx end.")
 
     def test_string_null_and_object_forms(self):
         self.assertEqual(self.check(self.QUOTE)["result"], ac.FOUND)

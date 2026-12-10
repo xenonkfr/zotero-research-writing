@@ -2,6 +2,7 @@
 name: research-init
 description: Sets up a source-verified research project. Creates research.config.json, the plan, decisions, verification and bib files, and the Zotero collection, without overwriting anything that exists. In a directory that already has .tex or .bib files it adopts them instead. With "bind" it checks or changes which Zotero collection the project is tied to. Use when the user asks to "set up a research project", "start a new research project", "initialize the research workflow", "use the Zotero workflow in this repo", "which Zotero collection is this project using", "point this project at another collection", or runs /research-init.
 argument-hint: "[project title] [--paper] [adopt] | bind [collection name]"
+disable-model-invocation: true
 ---
 
 # Set up a research project

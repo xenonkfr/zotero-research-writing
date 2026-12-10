@@ -73,7 +73,7 @@ SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*
 TEX_CITE = re.compile(r"\\(nocite|[cC]ite[pt]?|citealp|citealt|citeauthor|citeyear|[pP]arencite|[tT]extcite"
                       r"|[aA]utocite|[fF]ootcite|[sS]martcite|supercite)\*?\s*((?:\[[^\]]*\]\s*){0,2})\{([^}]*)\}")
 HEADING = re.compile(r"\\(?:sub)+section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}|\\paragraph\*?\s*\{[^{}]*\}")
-MATH = re.compile(r"\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)", re.S)
+MATH = re.compile(r"(\\[\\$])|\$\$.*?\$\$|\$(?:\\.|[^$\\])*\$|\\\(.*?\\\)", re.S)  # group 1: \$ or \\, not math
 ABBREV = {"al", "e.g", "i.e", "fig", "figs", "eq", "eqs", "sec", "secs", "tab", "cf", "vs",
           "resp", "approx", "no", "ref", "refs", "ch", "chap", "app", "et", "ca", "viz"}
 
@@ -244,6 +244,8 @@ def mask(text):
     out = list(text)
     for rx in (MATH, TEX_CITE):
         for m in rx.finditer(text):
+            if rx is MATH and m.group(1):
+                continue
             for k in range(m.start(), m.end()):
                 out[k] = "x"
     return "".join(out)
@@ -442,14 +444,27 @@ def load_bibs(root, cfg):
         if p.is_file():
             for k, v in parse_bib(p.read_text(encoding="utf-8", errors="replace")).items():
                 entries.setdefault(k, {**v, "file": b})
-    for e in entries.values():  # fields inherited through crossref / xdata count as present
+    done = set()
+
+    def inherit(key, path):
+        """Fields inherited through crossref / xdata count as present. A parent is resolved
+        before its child, so a chain of any depth passes its fields down; a loop stops."""
+        if key in done:
+            return
+        e = entries[key]
         for ref in ("crossref", "xdata"):
-            parent = entries.get(e["fields"].get(ref, ""))
-            if parent:
+            pkey = e["fields"].get(ref, "")
+            parent = entries.get(pkey)
+            if parent and pkey not in path:
+                inherit(pkey, path | {key})
                 for name, val in parent["fields"].items():
                     e["fields"].setdefault(name, val)
                 if parent["type"] == "proceedings" and "title" in parent["fields"]:
                     e["fields"].setdefault("booktitle", parent["fields"]["title"])
+        done.add(key)
+
+    for k in entries:
+        inherit(k, frozenset())
     return entries
 
 
@@ -723,7 +738,7 @@ TEX_ESCAPE = re.compile(r"\\([^a-zA-Z@])")
 def strip_tex(text):
     """The words of a LaTeX sentence or piece: cite commands, math, commands, braces and ~
     removed; \\% and the like kept as the character; `` and '' made plain quotes."""
-    t = MATH.sub(" ", TEX_CITE.sub(" ", text))
+    t = MATH.sub(lambda m: m.group(1) or " ", TEX_CITE.sub(" ", text))
     t = t.replace("``", '"').replace("''", '"')
     t = TEX_ESCAPE.sub(lambda m: " " if m.group(1).isspace() else m.group(1), t)
     t = TEX_COMMAND.sub(" ", t)
@@ -758,8 +773,8 @@ def _word_keys(text):
 
 def check_uncovered(sentence, pieces, key=None):
     """Keep the offered pieces that are whole words of the sentence. Returns (kept, not in
-    the sentence, dropped for another reason: not text, under 3 words, naming another
-    cited paper, repeated or over the limit). A kept piece is the sentence's own words for
+    the sentence, dropped for another reason: not text, under 3 words, citing another
+    paper, repeated or over the limit). A kept piece is the sentence's own words for
     the matched run (LaTeX stripped), never the text the agent sent."""
     tokens, sent = _word_keys(strip_tex(sentence))
     skeys = [k for k, _ in sent]
@@ -930,7 +945,7 @@ def uncovered_lines(r, res, keys_of):
         notes.append(f"{res['uncovered_not_in_sentence']} offered piece(s) were not in the sentence")
     if res.get("uncovered_dropped_other"):
         notes.append(f"{res['uncovered_dropped_other']} offered piece(s) were dropped (under {MIN_PART_WORDS} words, "
-                     f"about another cited paper, repeated or over {MAX_UNCOVERED})")
+                     f"citing another paper, repeated or over {MAX_UNCOVERED})")
     if notes:
         out += ["", "Pieces: " + "; ".join(notes) + "."]
     return out
@@ -1473,6 +1488,9 @@ def cmd_fetch(args, root, cfg):
     print(f"COUNT papers={len(keys)} with_text={ok}")
 
 
+ROW_ID_CAP, UNKNOWN_SHOWN = 20, 10
+
+
 def cmd_verify(args, root, cfg):
     rows = load_json(root, "rows.json", "rows")["rows"]
     status = load_json(root, "fetch.json", "fetch")
@@ -1492,8 +1510,10 @@ def cmd_verify(args, root, cfg):
     unknown = sorted(k for k in data if k not in known)
     results = check_quotes(rows, status, data, root / "audits" / ".cache")
     save_json(root, "verify.json", results)
-    for w in unknown:
-        print(f"WARN  quote for unknown row {w} ignored")
+    for w in unknown[:UNKNOWN_SHOWN]:  # ids come from the agent's reply: capped and escaped
+        print(f"WARN  quote for unknown row {ascii(w[:ROW_ID_CAP])}{'...' if len(w) > ROW_ID_CAP else ''} ignored")
+    if len(unknown) > UNKNOWN_SHOWN:
+        print(f"WARN  quotes for {len(unknown) - UNKNOWN_SHOWN} more unknown rows ignored")
     for r in rows:
         if not parse_reply(data.get(r["id"]))[2]:
             print(f"WARN  reply for row {r['id']} is malformed (want a quote, null or {{\"quote\": ..., \"uncovered\": [...]}}); "
