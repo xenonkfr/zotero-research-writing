@@ -532,7 +532,7 @@ def read_codebook(root, rel):
         path.relative_to(root.resolve())
     except ValueError:
         return False, [], [f"codebook: {shown} is outside the project"]
-    except OSError:
+    except (OSError, RuntimeError):
         return False, [], [f"codebook: {shown} cannot be read"]
     if path.exists() and not path.is_file():
         return False, [], [f"codebook: {shown} is not a file"]
@@ -583,8 +583,10 @@ def walk_csvs(root, entries, warns):
 
     At most CB_MAX_CSV files are yielded and at most CB_MAX_ENTRIES folder entries are
     looked at in all; a folder is read lazily, so a huge folder is never listed in full.
-    Within a folder the files come by name, then the subfolders by name. Symlinked folders
-    are not followed, and a file that resolves outside the project is skipped."""
+    Within a folder the files come by name, then the subfolders by name; when the entry cap
+    cuts a folder short, which of its entries are looked at depends on the order the file
+    system lists them. Symlinked folders are not followed, and a file that resolves outside
+    the project, or into a symlink loop, is skipped."""
     base = root.resolve()
     seen, entry_count, csv_count = set(), 0, 0
 
@@ -595,7 +597,7 @@ def walk_csvs(root, entries, warns):
         try:
             r = p.resolve()
             r.relative_to(base)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop on Python < 3.13
             return None
         if r in seen:
             return None
@@ -613,7 +615,7 @@ def walk_csvs(root, entries, warns):
         except ValueError:
             warns.append(f"codebook: sources.data {safe(entry)} is outside the project; not read")
             continue
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         if not exists:
             continue  # already reported as not found

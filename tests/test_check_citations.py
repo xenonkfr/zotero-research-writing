@@ -862,8 +862,9 @@ class Codebook(Tmp):
 
     def test_entry_cap_stops_the_walk_early(self):
         d = self.tmp / "data"
-        d.mkdir(parents=True)
+        (d / "sub").mkdir(parents=True)
         (d / "a.csv").write_text("k\n", encoding="utf-8")
+        (d / "sub" / "b.csv").write_text("k\n", encoding="utf-8")  # past the cap in any listing order
         for i in range(5100):
             (d / f"f{i:05d}.txt").write_bytes(b"")
         self.project({}, {"codebook": "codebook.md", "sources": {"data": ["data"]}})
@@ -897,7 +898,28 @@ class Codebook(Tmp):
         self.assertLessEqual(len(seen), 5001)
         self.assertGreaterEqual(len(seen), 5000)
         self.assertEqual(warns, ["codebook: sources.data has more than 5000 files and folders; stopped walking after 5000"])
-        self.assertEqual(len(got), 1)  # a.csv was among the first 5000 and is still checked
+        # The file system's listing order decides whether a.csv is among the first 5000 entries;
+        # a CSV in a subfolder is never reached once the cap is hit.
+        expect = [d.resolve() / "a.csv"] if "a.csv" in seen[:5000] else []
+        self.assertEqual(got, expect)
+
+    def test_symlink_loop_csv_is_skipped(self):
+        d = self.tmp / "data"
+        d.mkdir(parents=True)
+        (d / "a.csv").write_text("k\n", encoding="utf-8")
+        (d / "loop.csv").write_text("k\n", encoding="utf-8")
+        mod = load_checker()
+        real = mod.Path.resolve
+
+        def resolve(p, *a, **k):
+            if p.name == "loop.csv":
+                raise RuntimeError("Symlink loop from " + str(p))  # what Python 3.9-3.12 raise
+            return real(p, *a, **k)
+        warns = []
+        with unittest.mock.patch.object(mod.Path, "resolve", resolve):
+            got = list(mod.walk_csvs(self.tmp, ["data"], warns))
+        self.assertEqual([p.name for p in got], ["a.csv"])
+        self.assertEqual(warns, [])
 
     def test_entry_cap_through_main_prints_the_warn(self):
         d = self.tmp / "data" / "big"
