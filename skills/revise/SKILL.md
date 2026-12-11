@@ -20,9 +20,9 @@ Follow the `research-rules` skill and `${CLAUDE_PLUGIN_ROOT}/skills/research-rul
 2. The review file. Note every weakness (W1, ...) and question (Q1, ...).
 3. The rubric file and `paper-writing.md`.
 4. Every file in `tex`, the files in `bibs`, the `results` file, and the method sources (section 5 of the plan doc and the files in `sources.method`). If `results` is empty or the file is missing, no edit may add or change a number: mark such rows `not_addressed` with the reason "no results file".
-5. `worklog.md`, `decisions.md` and the open-items register (`open-items.md`, or the path in `open_items`), if they exist, and the open-items format file.
+5. `worklog.md`, `decisions.md` and the open-items register (`open-items.md`, or the path in `open_items`), if they exist, and the open-items format file. If `open_items` is `""` or `false`, the register is off: skip it here and in items 6 and 7, and leave it out of the rest of this run.
 6. Run `git status --short`. If any file this run may change (the tex files, `decisions.md`, `worklog.md`, the open-items register at `open-items.md` or the path in `open_items`) has uncommitted changes, stop and ask the user to commit or stash first. Continue only when they are clean, or when the user explicitly says to go on.
-7. If the register exists, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"` from the project root now, before any edit, and read its open-item lines. If it calls the register unreadable (not valid UTF-8, no table with ID and State columns, path outside the project), report that and stop before step 2: make no edit to the register, the tex or the worklog until the user has fixed it.
+7. If the register exists, run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"` from the project root now, before any edit, and read its open-item lines. If it calls the register unreadable (not valid UTF-8, no table with ID and State columns, path outside the project, path is not a file), report that and stop before step 2: make no edit to the register, the tex or the worklog until the user has fixed it.
 
 ## 2. Plan before editing
 
@@ -33,7 +33,7 @@ Write a plan as a table in your reply. One row per W and Q:
 
 Each row is either an edit, or `not_addressed` with a reason. Use `not_addressed` when the review asks for an experiment, data or a source that the project does not have. Do not skip a row.
 
-The `OI` cell links the row to the register: `OI-n` (the point asks for the same missing thing as an open row), `OI-n (reopened)` (the row is closed), `new` (a `not_addressed` row, or a row that leaves a `% TODO` marker, with no matching row), `new (near OI-n)` (it only resembles a row), or `-` (an edit settles the point and no row matches). Two points are the same item only if one action by the authors (one record looked up, one run made, one choice taken) would settle both. The same topic or section is not enough. When in doubt, `new`.
+The `OI` cell links the row to the register: `OI-n` (the point asks for the same missing thing as an open row), `OI-n (reopened)` (the row is closed), `new` (a `not_addressed` row, or a row that leaves a `% TODO` marker, with no matching row), `new (near OI-n)` (it only resembles a row), or `-` (an edit settles the point and no row matches). With the register off, every `OI` cell is `-`. Two points are the same item only if one action by the authors (one record looked up, one run made, one choice taken) would settle both. The same topic or section is not enough. When in doubt, `new`.
 
 Under the table, list one line per match (point, id, the row's Needs text), then the count of new points and of repeats, new points first. Do not stop to confirm matches: the user checks them here and in the diff in step 5.
 
@@ -53,15 +53,17 @@ Rules:
 8. If `paper.anonymous` is true, add nothing that identifies the authors.
 9. Keep LaTeX valid. Close every environment you open. Keep figures before the Conclusion.
 
-Keep the register as the format file says. For every plan row whose `OI` cell names an id:
+Keep the register as the format file says. For every plan row whose `OI` cell is `OI-n` or `OI-n (reopened)` (not `new (near OI-n)`, which is a new item):
 
 - Add `reviews/<file> <point id>` to that row's `Raised in` cell. If the item is closed and this run does not settle it, reopen it.
 - An item an edit in this run settles is set to `closed` with today's date, and its markers are removed.
 
-For each `not_addressed` row that needs work the project has not done:
+For each plan row whose `OI` cell is `new` or `new (near OI-n)` (a `not_addressed` row that needs work the project has not done, or an edit that leaves a `% TODO` marker):
 
-- If the point matches an id, it is handled above; add no row.
-- If it is new, add a row with the next id (highest number plus one), in the register's existing format. State what would settle it in `Needs`.
+- Add a row with the next id (highest number plus one), in the register's existing format. State what would settle it in `Needs`.
+
+For all rows:
+
 - A marker this run writes carries the id (`% TODO method [OI-n]: ...`). Add the id to a marker already in the tex for a linked item.
 - Add a row to `decisions.md` only for a decision the user makes about an item, and name the id in it.
 

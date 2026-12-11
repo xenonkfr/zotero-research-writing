@@ -349,7 +349,7 @@ def read_register(root, rel):
         if head and head[0] == "id" and "state" in head:
             col = head.index("state")
             continue
-        m = OI_ROW.fullmatch(cells[0].replace("`", "").replace("*", "").strip()) if cells and col is not None else None
+        m = OI_ROW.fullmatch(cells[0]) if cells and col is not None else None
         if not m:
             continue
         oid = f"OI-{int(m.group(1))}"
