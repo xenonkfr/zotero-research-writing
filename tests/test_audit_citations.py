@@ -368,7 +368,8 @@ class EndToEnd(Project):
         self.assertIn("does not detect selective citing", text)
         heads = re.findall(r"^## (.+)$", text, re.M)
         self.assertEqual(heads, ["Bib entry problems (2)", "No supporting quote found (2)",
-                                 "No source text (1)", "Quote found (2)", "Index in paper order (5)"])
+                                 "No source text (1)", "Quote found (2)",
+                                 "Uncited sentences, not audited (1)", "Index in paper order (5)"])
         self.assertRegex(text, r"\nFingerprint: `[0-9a-f]{12}` ")
         self.assertRegex(text, r'\n<!-- audit section="Related Work" fingerprint=[0-9a-f]{12} written=\d{4}-\d\d-\d\dT[\d:.]+Z -->\n')
         self.assertRegex(text, r"\n### r5 · sections/related\.tex:7, `epsilon2018`")
@@ -468,6 +469,183 @@ class EndToEnd(Project):
         for p in new:
             if p.name != "q.json":
                 self.assertEqual(p.relative_to(self.tmp).parts[0], "audits", p)
+
+
+class Uncited(Project):
+    def uncited(self, files, section=None):
+        self.make(files)
+        code, out = run(self.tmp, "rows", "--json", *(["--section", section] if section else []))
+        self.assertEqual(code, 0, out)
+        return json.loads(out[out.index("{"):])
+
+    def test_backref_and_neutral_after_cite(self):
+        data = self.uncited({"main.tex": "\\section{Related Work}\nCited sentence \\cite{a}. This extends it. Logs are plain text.\n"})
+        self.assertEqual([r["key"] for r in data["rows"]], ["a"])
+        u = data["uncited"]
+        self.assertEqual(u["own"], 0)
+        self.assertEqual([(s["sentence"], s["after"], s["back_reference"], s["file"], s["line"]) for s in u["sentences"]],
+                         [("This extends it.", ["a"], True, "main.tex", 2),
+                          ("Logs are plain text.", ["a"], False, "main.tex", 2)])
+
+    def test_no_cite_in_paragraph_window_and_paragraph_end(self):
+        tex = ("\\section{Related Work}\n"
+               "This one has no earlier cite in the paragraph. Another sentence \\cite{a}. "
+               "Now one more of them is here.\n"
+               "Then a long start where the word this is sixth.\n"
+               "\n"
+               "This starts a new paragraph.\n"
+               "\\subsection{Sub}\n"
+               "Cited here \\cite{b}.\n"
+               "\\subsection{Next}\n"
+               "These words follow a heading.\n")
+        s = self.uncited({"main.tex": tex})["uncited"]["sentences"]
+        got = {x["sentence"]: (x["after"], x["back_reference"]) for x in s}
+        self.assertEqual(got["This one has no earlier cite in the paragraph."], ([], False))
+        self.assertEqual(got["Now one more of them is here."], (["a"], False))
+        self.assertEqual(got["Then a long start where the word this is sixth."], (["a"], False))
+        self.assertEqual(got["This starts a new paragraph."], ([], False))
+        self.assertEqual(got["These words follow a heading."], ([], False))
+
+    def test_own_marker(self):
+        tex = ("\\section{Related Work}\n"
+               "Cited \\cite{a}. Same line is mine. % [own]\n"
+               "Cited again \\cite{b}.\n"
+               "Two line sentence starts here\n"
+               "and ends here. % [ OWN ]\n"
+               "Cited third \\cite{c}.\n"
+               "% [own]\n"
+               "Above the line is mine.\n"
+               "Cited fourth \\cite{d}.\n"
+               "% [own]\n"
+               "Cited fifth \\cite{e}. Still listed after a cited start.\n"
+               "Listed one is here too.\n")
+        u = self.uncited({"main.tex": tex})["uncited"]
+        self.assertEqual(u["own"], 3)
+        self.assertEqual([s["sentence"] for s in u["sentences"]],
+                         ["Still listed after a cited start.", "Listed one is here too."])
+
+    def test_non_prose_other_section_and_nocite(self):
+        tex = ("\\section{Related Work}\n"
+               "\\label{sec:rw}\n"
+               "\n"
+               "Only a nocite here \\nocite{k}.\n"
+               "\n"
+               "\\begin{figure}\n\\centering\n\\includegraphics[width=\\linewidth]{f.png}\n\\end{figure}\n"
+               "\\section{Method}\n"
+               "An uncited sentence in another section.\n")
+        s = self.uncited({"main.tex": tex})["uncited"]["sentences"]
+        self.assertEqual([x["sentence"] for x in s], ["Only a nocite here \\nocite{k}."])
+
+    def test_rows_and_sid_unchanged(self):
+        plain = "\\section{Related Work}\nFirst \\cite{a}. Second \\cite{b}.\n"
+        extra = "\\section{Related Work}\nFirst \\cite{a}. Between them is text. Second \\cite{b}. This is after.\n"
+        r1 = self.uncited({"main.tex": plain})["rows"]
+        r2 = self.uncited({"main.tex": extra})["rows"]
+        strip = lambda rows: [{k: v for k, v in r.items() if k != "sentence"} for r in rows]
+        self.assertEqual(strip(r1), strip(r2))
+
+    def full_run(self, tex, quotes=None):
+        self.make({"main.tex": tex})
+        (self.tmp / "texts").mkdir()
+        (self.tmp / "texts" / "a.txt").write_text("sparse gating halves the routing cost of large models", encoding="utf-8")
+        (self.tmp / "q.json").write_text(json.dumps(quotes or {}), encoding="utf-8")
+        outs = {}
+        for name, args in (("rows", ["rows"]), ("bib", ["bib"]), ("fetch", ["fetch", "--text-dir", "texts"]),
+                           ("verify", ["verify", "--in", "q.json"])):
+            code, outs[name] = run(self.tmp, *args)
+            self.assertEqual(code, 0, outs[name])
+        return outs
+
+    def report(self):
+        code, out = run(self.tmp, "report", "--date", "2026-01-02")
+        self.assertEqual(code, 0, out)
+        return out, (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+
+    def test_console_counts_only(self):
+        outs = self.full_run("\\section{Related Work}\nSparse \\cite{a}. This secret plant stays quiet. Other plant sentence.\n"
+                             "Own plant here. % [own]\n")
+        lines = outs["rows"].rstrip().splitlines()
+        self.assertEqual(lines[-2], "UNCITED sentences=2 back_reference=1 own=1")
+        self.assertTrue(lines[-1].startswith("COUNT section="))
+        out, _ = self.report()
+        self.assertIn("UNCITED sentences=2 back_reference=1 own=1", out)
+        for text in (outs["rows"], out):
+            self.assertNotIn("secret plant", text)
+            self.assertNotIn("Other plant", text)
+
+    def test_fingerprint_ignores_uncited(self):
+        self.full_run("\\section{Related Work}\nSparse \\cite{a}. First uncited sentence here.\n")
+        self.report()
+        code, out = run(self.tmp, "rows")
+        self.assertIn("SAME  report=audits/2026-01-02.md", out)
+        (self.tmp / "main.tex").write_text("\\section{Related Work}\nSparse \\cite{a}. A very different uncited one.\n", encoding="utf-8")
+        code, out = run(self.tmp, "rows")
+        self.assertIn("SAME  report=audits/2026-01-02.md", out)
+
+    def test_report_section(self):
+        long = "Long " + "word " * 140
+        tex = ("\\section{Related Work}\nSparse \\cite{a}. They use pipes | and a # sign here.\n"
+               "Plain neutral sentence here. Cited too \\cite{a,b}. Such methods fail often.\n"
+               "\n" + long + ".\nMine is this one. % [own]\n"
+               "\\section{Method}\nOther.\n")
+        self.full_run(tex)
+        _, text = self.report()
+        heads = re.findall(r"^## (.+)$", text, re.M)
+        self.assertEqual(heads[-3:], ["Quote found (0)",
+                                      "Uncited sentences, not audited (4; 2 with a back-reference after a cite)",
+                                      "Index in paper order (3)"])
+        sec = text.split("## Uncited sentences")[1].split("## Index")[0]
+        self.assertIn("- main.tex:2, after `a`, back-reference after a cite: They use pipes \\| and a \\# sign here.", sec)
+        self.assertIn("- main.tex:3, after `a`: Plain neutral sentence here.", sec)
+        self.assertIn("- main.tex:3, after `a`, `b`, back-reference after a cite: Such methods fail often.", sec)
+        self.assertIn("- main.tex:5, no earlier cite in the paragraph: Long word", sec)
+        self.assertIn("\u2026\n", sec)
+        self.assertNotIn("word " * 140, sec)
+        self.assertIn("1 sentence(s) marked `% [own]` are not listed.", sec)
+        self.assertNotIn("Other.", sec)
+
+    def test_old_rows_json_reports_as_before(self):
+        self.full_run("\\section{Related Work}\nSparse \\cite{a}. Uncited sentence here.\n")
+        p = self.tmp / "audits" / ".cache" / "rows.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        del data["uncited"]
+        p.write_text(json.dumps(data), encoding="utf-8")
+        out, text = self.report()
+        self.assertNotIn("UNCITED", out)
+        self.assertNotIn("Uncited", text)
+
+    EXPECTED = (
+        "# Citation audit, 2026-01-02\n\n"
+        "Section: Related Work. Cited sentences: 2. Rows: 2. Papers: 2.\n\n"
+        "Fingerprint: `78c509b0ca85` (changes when a cited sentence or its bib entry changes).\n\n\n"
+        "> **Read this first.** `quote found` means the source contains the quoted words. It does not mean the source "
+        "supports the sentence: read each quote against its sentence. The audit does not detect selective citing "
+        "(a source that qualifies the quote elsewhere). One quote may back only one of several claims in a sentence; "
+        "check every claim. Quotes were proposed by a model and checked by a script against the PDF's indexed text.\n\n"
+        "## Bib entry problems (2)\n\nMissing from the bib or missing required fields:\n\n"
+        "- `a` (-, -): not in any configured bib file\n- `b` (-, -): not in any configured bib file\n\n"
+        "Notes (not counted):\n\n- no bib/bib\\_verification\\_log.md: where the cited entries came from was not checked\n\n\n"
+        "## No supporting quote found (1)\n\n### r2 \u00b7 main.tex:2, `b`, no recorded location\n\n"
+        "Sentence (s2): Dense attention stays the default \\\\cite{b}.\n\nResult: no supporting quote found.\n\n\n"
+        "## No source text (0)\n\nNone.\n\n## Quote found (1)\n\n### r1 \u00b7 main.tex:2, `a`, no recorded location\n\n"
+        "Sentence (s1): Sparse gating halves the routing cost \\\\cite{a}.\n\nResult: quote found.\n\n"
+        "> Quote: \u201csparse gating halves the routing cost of large models\u201d\n\n\n"
+        "## Index in paper order (2)\n\n| Row | Place | Key | Result |\n| --- | --- | --- | --- |\n"
+        "| r1 | main.tex:2 | a | quote found |\n| r2 | main.tex:2 | b | no supporting quote found |\n")
+
+    def test_fully_cited_report_unchanged(self):
+        # EXPECTED is the report the release/0.6.0 script wrote for this project.
+        self.make({"main.tex": "\\section{Related Work}\nSparse gating halves the routing cost \\cite{a}. "
+                               "Dense attention stays the default \\cite{b}.\n"})
+        (self.tmp / "texts").mkdir()
+        (self.tmp / "texts" / "a.txt").write_text("sparse gating halves the routing cost of large models", encoding="utf-8")
+        (self.tmp / "texts" / "b.txt").write_text("dense attention stays the default choice", encoding="utf-8")
+        (self.tmp / "q.json").write_text(json.dumps({"r1": "sparse gating halves the routing cost of large models", "r2": None}), encoding="utf-8")
+        for args in (["rows"], ["bib"], ["fetch", "--text-dir", "texts"], ["verify", "--in", "q.json"]):
+            self.assertEqual(run(self.tmp, *args)[0], 0)
+        _, text = self.report()
+        text = "".join(l for l in text.splitlines(keepends=True) if not l.startswith("<!-- audit"))
+        self.assertEqual(text, self.EXPECTED)
 
 
 class MoreScanner(Project):

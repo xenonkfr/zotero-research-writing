@@ -12,6 +12,8 @@ Run from inside a project with research.config.json. Standard library only.
 
 rows    One row per (cited sentence, key) in the audited section: file, line, sentence,
         key and the location recorded in \\cite[loc]{key} or a % [@key, loc] comment.
+        Sentences without a cite are listed in the report (not audited); % [own] on a
+        sentence's line leaves it out.
 bib     Bib entries cited in those rows that lack required fields for their type, or have no row
         (or no identifier) in bib/bib_verification_log.md. --online also looks up each entry's
         exact DOI on api.crossref.org and arXiv id on export.arxiv.org and reports a different
@@ -79,6 +81,12 @@ TEX_CITE = re.compile(r"\\(nocite|[cC]ite[pt]?|citealp|citealt|citeauthor|citeye
 HEADING = re.compile(r"\\(?:sub)+section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}|\\paragraph\*?\s*\{[^{}]*\}")
 MATH = re.compile(r"(\\[\\$])|\$\$.*?\$\$|\$(?:\\.|[^$\\])*\$|\\\(.*?\\\)|\\\[.*?\\\]"
                   r"|\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}.*?\\end\{\2\3\}", re.S)  # group 1: \$ or \\, not math
+# Commands that make a span non-prose when nothing else is left (a lone \label, a figure's graphics).
+NON_PROSE = re.compile(r"\\(?:label|ref|eqref|cref|Cref|autoref|pageref|begin|end|includegraphics)\*?\s*(?:\[[^\]]*\]\s*)?(?:\{[^{}]*\})?")
+OWN = re.compile(r"\[\s*own\s*\]", re.I)
+BACK_REFERENCE = re.compile(r"\b(?:this|these|those|such|they|their|its|the same|that same|as shown)\b", re.I)
+UNCITED_MIN_WORDS = 3
+BACK_REFERENCE_WINDOW = 5
 ABBREV = {"al", "e.g", "i.e", "fig", "figs", "eq", "eqs", "sec", "secs", "tab", "cf", "vs",
           "resp", "approx", "no", "ref", "refs", "ch", "chap", "app", "et", "ca", "viz"}
 
@@ -287,6 +295,45 @@ def comment_loc_map(texts):
     return out
 
 
+def comments_above(lines, i):
+    """The comments of the comment-only lines directly above stream line i, nearest first."""
+    above, j = [], i - 1
+    while j >= 0 and not lines[j][2].strip() and lines[j][3] is not None:
+        above.append(lines[j][3])
+        j -= 1
+    return above
+
+
+def prose_words(text):
+    """The words of a span with cites, math, commands and non-prose commands removed."""
+    return re.findall(r"[^\W\d_]+", strip_tex(NON_PROSE.sub(" ", text)))
+
+
+def note_uncited(lines, text, owners, a, b, last_keys, uncited):
+    """Add the span text[a:b], which has no cite, to the uncited list unless it is not prose,
+    or its line carries % [own] (then only count it)."""
+    words = prose_words(text[a:b])
+    if len(words) < UNCITED_MIN_WORDS:
+        return
+    first = a
+    while text[first].isspace():
+        first += 1
+    last = b - 1
+    while text[last].isspace():
+        last -= 1
+    i0, f, n = owners[first]
+    i1 = owners[last][0]
+    hidden = any(lines[k][3] and OWN.search(lines[k][3]) for k in range(i0, i1 + 1))
+    if not hidden and not text[:first].rsplit("\n", 1)[-1].strip():
+        hidden = any(OWN.search(c) for c in comments_above(lines, i0))
+    if hidden:
+        uncited["own"] += 1
+        return
+    back = bool(last_keys) and bool(BACK_REFERENCE.search(" ".join(words[:BACK_REFERENCE_WINDOW])))
+    uncited["sentences"].append({"file": f, "line": n, "sentence": " ".join(text[a:b].split()),
+                                 "after": list(last_keys), "back_reference": back})
+
+
 def scan_rows(root, cfg, section):
     if not cfg["tex"]:
         raise Stop(f'no tex files configured: add "tex": ["main.tex"] to {CONFIG_NAME}')
@@ -299,12 +346,13 @@ def scan_rows(root, cfg, section):
 
     want = norm_title(section)
     found_sections, rows, sid = [], [], 0
+    uncited = {"sentences": [], "own": 0}
     for sec, buf in paragraphs(lines):
         if sec is not None and norm_title(sec) not in [norm_title(s) for s in found_sections]:
             found_sections.append(sec)
         if sec is None or norm_title(sec) != want:
             continue
-        text, owners = "", []
+        text, owners, last_keys = "", [], []
         for i, f, n, code in buf:
             for _ in range(len(code) + 1):
                 owners.append((i, f, n))
@@ -313,15 +361,14 @@ def scan_rows(root, cfg, section):
             sentence = " ".join(text[a:b].split())
             cites = [m for m in TEX_CITE.finditer(text, a, b) if m.group(1) != "nocite"]
             if not cites:
+                note_uncited(lines, text, owners, a, b, last_keys, uncited)
                 continue
             sid += 1
+            last_keys = list(dict.fromkeys(k.strip() for m in cites for k in m.group(3).split(",") if k.strip()))
             for m in cites:
                 i0, f, n = owners[m.start()]
                 i1 = owners[m.end() - 1][0]
-                above, j = [], i0 - 1
-                while j >= 0 and not lines[j][2].strip() and lines[j][3] is not None:
-                    above.append(lines[j][3])
-                    j -= 1
+                above = comments_above(lines, i0)
                 locs = comment_loc_map(above + [lines[k][3] for k in range(i0, i1 + 1) if lines[k][3]])
                 keys = [k.strip() for k in m.group(3).split(",") if k.strip()]
                 opts = [o.strip() for o in TEX_OPT.findall(m.group(2))]
@@ -333,7 +380,7 @@ def scan_rows(root, cfg, section):
         names = ", ".join(f'"{s}"' for s in found_sections) or "none"
         raise Stop(f'section "{section}" not found in the tex files (sections found: {names}). '
                    f'Set "audit": {{"section": "..."}} in {CONFIG_NAME} or pass --section.')
-    return rows, warns
+    return rows, warns, uncited
 
 
 # ---------------------------------------------------------------- bib parser
@@ -1048,7 +1095,33 @@ def uncovered_lines(r, res, keys_of):
     return out
 
 
-def write_report(root, rows, meta, bib, results, today, status=None):
+def uncited_line(uncited):
+    n = len(uncited["sentences"])
+    back = sum(1 for u in uncited["sentences"] if u["back_reference"])
+    return f"UNCITED sentences={n} back_reference={back} own={uncited['own']}"
+
+
+def uncited_lines(uncited):
+    items = uncited["sentences"]
+    back = sum(1 for u in items if u["back_reference"])
+    extra = f"; {back} with a back-reference after a cite" if back else ""
+    out = ["", f"## Uncited sentences, not audited ({len(items)}{extra})", "",
+           "Listed for you to read; nothing here was checked against a source. \"Back-reference after a cite\" "
+           "means the sentence starts with a word such as \"this\", \"they\" or \"such\" after a cited sentence "
+           "in the same paragraph: check whether it states the source's claim (then cite it) or your own. "
+           "Write `% [own]` on a sentence's line to leave it out of later lists.", ""]
+    if not items:
+        out.append("None.")
+    for u in items:
+        where = ("after " + ", ".join(f"`{code(k)}`" for k in u["after"])) if u["after"] else "no earlier cite in the paragraph"
+        mark = ", back-reference after a cite" if u["back_reference"] else ""
+        out.append(f"- {md(u['file'])}:{u['line']}, {where}{mark}: {md(u['sentence'], 600)}")
+    if uncited["own"]:
+        out += ["", f"{uncited['own']} sentence(s) marked `% [own]` are not listed."]
+    return out
+
+
+def write_report(root, rows, meta, bib, results, today, status=None, uncited=None):
     order = [NOT_FOUND, NO_TEXT, FOUND]
     group = {g: [] for g in order}
     for r in rows:
@@ -1110,6 +1183,8 @@ def write_report(root, rows, meta, bib, results, today, status=None):
                     out += ["", f"> Offered quote (not verified): \u201c{md(res['quote'], UNVERIFIED_CAP)}\u201d"]
             out += uncovered_lines(r, res, keys_of)
             out.append("")
+    if uncited and (uncited["sentences"] or uncited["own"]):
+        out += uncited_lines(uncited)
     result_of = {r["id"]: res["result"] for g in order for r, res in group[g]}
     out += ["", f"## Index in paper order ({len(rows)})", "", "| Row | Place | Key | Result |", "| --- | --- | --- | --- |"]
     out += [f"| {r['id']} | {md(r['file'])}:{r['line']} | {md(r['key'])} | {md(result_of[r['id']])} |" for r in rows]
@@ -1122,22 +1197,23 @@ def write_report(root, rows, meta, bib, results, today, status=None):
 
 def cmd_rows(args, root, cfg):
     section = args.section or cfg["audit_section"]
-    rows, warns = scan_rows(root, cfg, section)
+    rows, warns, uncited = scan_rows(root, cfg, section)
     papers = sorted({r["key"] for r in rows})
     meta = {"section": section, "sentences": len({r["sid"] for r in rows}), "papers": len(papers),
             "fingerprint": fingerprint(rows, load_bibs(root, cfg))}
     prev = latest_report(root, section)
-    save_json(root, "rows.json", {"meta": meta, "rows": rows})
+    save_json(root, "rows.json", {"meta": meta, "rows": rows, "uncited": uncited})
     for w in warns:
         print("WARN  " + w)
     same = prev and {"report": prev[0].relative_to(root).as_posix(), "same": prev[1] == meta["fingerprint"]}
     if args.json:
-        print(json.dumps({"meta": meta, "rows": rows, "previous": same or None}, ensure_ascii=False, indent=1))
+        print(json.dumps({"meta": meta, "rows": rows, "uncited": uncited, "previous": same or None}, ensure_ascii=False, indent=1))
         return
     if same:
         print(f"{'SAME' if same['same'] else 'CHANGED'}  report={same['report']}")
     for r in rows:
         print(f"{r['id']}\t{r['file']}:{r['line']}\t{r['key']}\t{r['location'] or '-'}\t{r['sentence']}")
+    print(uncited_line(uncited))
     print(f'COUNT section="{section}" sentences={meta["sentences"]} rows={len(rows)} papers={len(papers)}')
 
 
@@ -1650,8 +1726,11 @@ def cmd_report(args, root, cfg):
     today = args.date or datetime.date.today().isoformat()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
         raise Stop("--date must be YYYY-MM-DD")
-    p, counts, flagged = write_report(root, data["rows"], data["meta"], bib, results, today, status)
+    p, counts, flagged = write_report(root, data["rows"], data["meta"], bib, results, today, status,
+                                       data.get("uncited"))
     print(f"REPORT {p.relative_to(root).as_posix()}")
+    if data.get("uncited") is not None:
+        print(uncited_line(data["uncited"]))
     print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={sum(1 for b in bib if b.get('kind', 'fields') in BIB_KINDS)}"
           + f" uncovered_rows={flagged}")
 
