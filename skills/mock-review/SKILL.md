@@ -25,7 +25,7 @@ Read `research.config.json`. Then read:
 2. every file in `bibs`
 3. the `results` file, if set
 4. the outline in the `plan` doc, if there is one
-5. the method sources: section 5 (Method) of the plan doc and every file in `sources.method`, if set
+5. the method sources: section 5 (Method) of the plan doc and every file in `sources.method`, if set, and the `codebook` file, if set
 6. the compiled PDF, if it exists. Look next to the main tex file (the first in `tex`), for example `main.pdf`. Read it with the Read tool and its `pages` parameter, at most 20 pages per call. If there is no PDF, say so in the review header.
 
 If `tex` is empty, stop and tell the user to run `/research-init` or set `tex`.

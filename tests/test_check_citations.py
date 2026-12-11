@@ -1,10 +1,14 @@
 """Tests for scripts/check_citations.py. Run from the repo root: python -m unittest"""
+import importlib.util
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +22,13 @@ BIB = "@article{a, title={A}}\n@article{b, title={B}}\n@article{c, title={C}}\n"
 def run(script, *args, cwd=None):
     p = subprocess.run([sys.executable, str(script), *args], capture_output=True, cwd=cwd)
     return p.returncode, p.stdout, p.stderr
+
+
+def load_checker():
+    spec = importlib.util.spec_from_file_location("check_citations_under_test", NEW)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def lines(out):
@@ -672,6 +683,374 @@ class OpenItems(Tmp):
         text = (root / "open-items.md").read_text(encoding="utf-8")
         self.assertNotIn("<", text)
         self.assertEqual(sum(1 for l in text.splitlines() if l.startswith("| OI-")), 0)
+
+
+def book(*rows):
+    """A codebook with the given (column, meaning[, file]) rows."""
+    out = ["# Data codebook", "", "| Column | Meaning | Unit | File | Source |", "| --- | --- | --- | --- | --- |"]
+    for r in rows:
+        out.append(f"| {r[0]} | {r[1]} | | {r[2] if len(r) > 2 else ''} | |")
+    return "\n".join(out) + "\n"
+
+
+class Codebook(Tmp):
+    def check(self, files, book_text="", data=("data",), codebook="codebook.md", extra=None, raw=None):
+        files = dict(files)
+        if book_text is not None:
+            files["codebook.md"] = book_text
+        self.project(files, {"codebook": codebook, "sources": {"data": list(data)}, **(extra or {})})
+        for rel, blob in (raw or {}).items():
+            p = self.tmp / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(blob)
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        self.assertNotIn(b"Traceback", err)
+        self.assertEqual(err, b"")
+        return code, [l for l in lines(out) if "codebook:" in l]
+
+    # AC2, AC3
+    def test_all_defined_is_silent_and_passes(self):
+        code, cb = self.check({"data/a.csv": "x,y\n1,2\n"}, book(("x", "the x"), ("y", "the y")))
+        self.assertEqual((code, cb), (0, []))
+
+    def test_undefined_columns_one_warn_in_header_order(self):
+        code, cb = self.check({"data/a.csv": "z,x,y,w\n1,2,3,4\n"}, book(("x", "the x")))
+        self.assertEqual(code, 0)
+        self.assertEqual(cb, ["WARN  codebook: data/a.csv: 3 columns not defined in codebook.md: z, y, w"])
+
+    def test_meaning_empty_question_or_todo_is_undefined(self):
+        code, cb = self.check({"data/a.csv": "a,b,c,d\n"},
+                              book(("a", ""), ("b", "?"), ("c", "todo: ask"), ("d", "the d")))
+        self.assertEqual(cb, ["WARN  codebook: data/a.csv: 3 columns not defined in codebook.md: a, b, c"])
+
+    def test_name_cap_at_20(self):
+        cols = [f"c{i:02d}" for i in range(25)]
+        code, cb = self.check({"data/a.csv": ",".join(cols) + "\n"}, book())
+        self.assertEqual(len(cb), 1)
+        self.assertTrue(cb[0].endswith(", ".join(cols[:20]) + ", and 5 more"), cb[0])
+        self.assertIn("25 columns", cb[0])
+
+    def test_warn_only_exit_code_unchanged(self):
+        self.check({"data/a.csv": "q\n"}, book())
+        _, out, _ = run(NEW, "--root", str(self.tmp), "--json")
+        data = json.loads(out.decode("utf-8"))
+        self.assertEqual(data["result"], "PASS")
+        self.assertTrue(any(w.startswith("codebook:") for w in data["warns"]))
+
+    # AC4
+    def test_file_scoped_row(self):
+        files = {"data/a.csv": "k\n", "data/b.csv": "k\n"}
+        for cell in ("data\\a.csv", "./data/a.csv", "a.csv", "data/a.csv"):
+            code, cb = self.check(files, book(("k", "scoped", cell)))
+            self.assertEqual(cb, ["WARN  codebook: data/b.csv: 1 column not defined in codebook.md: k"], cell)
+
+    @unittest.skipUnless(os.name == "nt", "case-insensitive File cells are Windows only")
+    def test_file_cell_case_insensitive_on_windows(self):
+        code, cb = self.check({"data/a.csv": "k\n"}, book(("k", "m", "DATA/A.csv")))
+        self.assertEqual(cb, [])
+
+    @unittest.skipIf(os.name == "nt", "case-sensitive File cells off Windows")
+    def test_file_cell_case_sensitive_elsewhere(self):
+        code, cb = self.check({"data/a.csv": "k\n"}, book(("k", "m", "DATA/A.csv")))
+        self.assertEqual(len(cb), 1)
+
+    def test_several_files_in_one_cell(self):
+        code, cb = self.check({"data/a.csv": "k\n", "data/b.csv": "k\n", "data/c.csv": "k\n"},
+                              book(("k", "m", "a.csv, data/b.csv")))
+        self.assertEqual(cb, ["WARN  codebook: data/c.csv: 1 column not defined in codebook.md: k"])
+
+    def test_codebook_matching_is_case_sensitive(self):
+        code, cb = self.check({"data/a.csv": "Calls\n"}, book(("calls", "m")))
+        self.assertEqual(len(cb), 1)
+
+    # AC5
+    def test_duplicate_codebook_row_first_wins(self):
+        code, cb = self.check({"data/a.csv": "k\n"}, book(("k", "first"), ("k", "second")))
+        self.assertEqual(cb, ["WARN  codebook: codebook.md:6: duplicate column k (first on line 5)"])
+
+    def test_same_column_in_disjoint_files_is_not_duplicate(self):
+        code, cb = self.check({"data/a.csv": "k\n", "data/b.csv": "k\n"},
+                              book(("k", "m1", "a.csv"), ("k", "m2", "b.csv")))
+        self.assertEqual(cb, [])
+
+    def test_codebook_missing(self):
+        code, cb = self.check({"data/a.csv": "k\n"}, None)
+        self.assertEqual(cb, ["WARN  codebook: codebook.md not found"])
+
+    def test_codebook_not_utf8(self):
+        self.project({"data/a.csv": "k\n"}, {"codebook": "codebook.md", "sources": {"data": ["data"]}})
+        (self.tmp / "codebook.md").write_bytes(b"| Column | Meaning |\n| k | \xff |\n")
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        self.assertNotIn(b"Traceback", err)
+        cb = [l for l in lines(out) if "codebook:" in l]
+        self.assertEqual(cb, ["WARN  codebook: codebook.md: not valid UTF-8 (save the file as UTF-8)"])
+
+    def test_codebook_outside_project(self):
+        (self.tmp / "proj").mkdir()
+        (self.tmp / "outside.md").write_text(book(("k", "m")), encoding="utf-8")
+        root = self.tmp / "proj"
+        (root / "refs.bib").write_text(BIB, encoding="utf-8")
+        (root / "data").mkdir()
+        (root / "data" / "a.csv").write_text("k\n", encoding="utf-8")
+        (root / "research.config.json").write_text(json.dumps({
+            "docs": [], "bibs": ["refs.bib"], "codebook": "../outside.md", "sources": {"data": ["data"]}}), encoding="utf-8")
+        code, out, err = run(NEW, "--root", str(root))
+        self.assertEqual([l for l in lines(out) if "codebook:" in l], ["WARN  codebook: ../outside.md is outside the project"])
+
+    def test_codebook_is_a_folder(self):
+        code, cb = self.check({"data/a.csv": "k\n", "docs/x.md": "x"}, None, codebook="docs")
+        self.assertEqual(cb, ["WARN  codebook: docs is not a file"])
+
+    def test_codebook_without_table(self):
+        code, cb = self.check({"data/a.csv": "k\n"}, "# Notes\n\n| Name | Note |\n| --- | --- |\n| k | m |\n")
+        self.assertEqual(cb, ["WARN  codebook: codebook.md: no table with Column and Meaning columns"])
+
+    def test_csv_not_utf8_empty_duplicate_and_long(self):
+        code, cb = self.check({}, book(("k", "m")), raw={
+            "data/bad.csv": b"k,\xff\n1,2\n", "data/empty.csv": b"", "data/dup.csv": b"k,k\n1,2\n",
+            "data/long.csv": b"k," + b"a" * 70000 + b"\n"})
+        self.assertEqual(cb, [
+            "WARN  codebook: data/bad.csv: not valid UTF-8; header not read",
+            "WARN  codebook: data/dup.csv: duplicate column k",
+            "WARN  codebook: data/empty.csv: empty; no header row",
+            "WARN  codebook: data/long.csv: header line longer than 64 KiB; not read"])
+
+    def test_header_of_exactly_64kib_is_read(self):
+        name = "n" * 65530
+        code, cb = self.check({}, book(), raw={"data/a.csv": (name + "\n").encode()})
+        self.assertEqual(len(cb), 1)
+        self.assertNotIn("longer", cb[0])
+
+    def test_data_entry_outside_project(self):
+        (self.tmp / "proj" / "data").mkdir(parents=True)
+        (self.tmp / "out").mkdir()
+        (self.tmp / "out" / "o.csv").write_text("secretcol\n", encoding="utf-8")
+        root = self.tmp / "proj"
+        (root / "refs.bib").write_text(BIB, encoding="utf-8")
+        (root / "codebook.md").write_text(book(), encoding="utf-8")
+        (root / "research.config.json").write_text(json.dumps({
+            "docs": [], "bibs": ["refs.bib"], "codebook": "codebook.md",
+            "sources": {"data": ["../out", "https://example.org/x.csv"]}}), encoding="utf-8")
+        code, out, err = run(NEW, "--root", str(root))
+        self.assertNotIn(b"Traceback", err)
+        text = out.decode("utf-8")
+        self.assertIn("codebook: sources.data ../out is outside the project; not read", text)
+        self.assertNotIn("secretcol", text)
+
+    def test_more_than_50_csvs_stops_and_never_opens_the_rest(self):
+        files = {f"data/f{i:03d}.csv": "k\n" for i in range(60)}
+        self.project(files, {"codebook": "codebook.md", "sources": {"data": ["data"]}})
+        (self.tmp / "codebook.md").write_text(book(("k", "m")), encoding="utf-8")
+        mod = load_checker()
+        opened = []
+        real_open = open
+
+        def spy(path, *a, **k):
+            if str(path).endswith(".csv"):
+                opened.append(Path(path).name)
+            return real_open(path, *a, **k)
+        warns = []
+        with unittest.mock.patch("builtins.open", spy):
+            got = list(mod.walk_csvs(self.tmp, ["data"], warns))
+            for p in got:
+                mod.csv_header(p, "x")
+        self.assertEqual(len(got), 50)
+        self.assertEqual(opened, [f"f{i:03d}.csv" for i in range(50)])
+        self.assertEqual(warns, ["codebook: more than 50 CSV files under sources.data; only the first 50 were read"])
+        code, cb = self.check(files, book(("k", "m")))
+        self.assertEqual(cb, ["WARN  codebook: more than 50 CSV files under sources.data; only the first 50 were read"])
+
+    def test_entry_cap_stops_the_walk_early(self):
+        d = self.tmp / "data"
+        d.mkdir(parents=True)
+        (d / "a.csv").write_text("k\n", encoding="utf-8")
+        for i in range(5100):
+            (d / f"f{i:05d}.txt").write_bytes(b"")
+        self.project({}, {"codebook": "codebook.md", "sources": {"data": ["data"]}})
+        (self.tmp / "codebook.md").write_text(book(("k", "m")), encoding="utf-8")
+        mod = load_checker()
+        seen = []
+        real = os.scandir
+
+        def counting(path):
+            it = real(path)
+
+            class Wrap:
+                def __enter__(s):
+                    it.__enter__()
+                    return s
+
+                def __exit__(s, *a):
+                    return it.__exit__(*a)
+
+                def __iter__(s):
+                    return s
+
+                def __next__(s):
+                    e = next(it)
+                    seen.append(e.name)
+                    return e
+            return Wrap()
+        warns = []
+        with unittest.mock.patch("os.scandir", counting):
+            got = list(mod.walk_csvs(self.tmp, ["data"], warns))
+        self.assertLessEqual(len(seen), 5001)
+        self.assertGreaterEqual(len(seen), 5000)
+        self.assertEqual(warns, ["codebook: sources.data has more than 5000 files and folders; stopped walking after 5000"])
+        self.assertEqual(len(got), 1)  # a.csv was among the first 5000 and is still checked
+
+    def test_entry_cap_through_main_prints_the_warn(self):
+        d = self.tmp / "data" / "big"
+        d.mkdir(parents=True)
+        for i in range(5200):
+            (d / f"f{i:05d}.txt").write_bytes(b"")
+        code, cb = self.check({}, book(("k", "m")))
+        self.assertEqual(cb, ["WARN  codebook: sources.data has more than 5000 files and folders; stopped walking after 5000"])
+
+    def test_sources_data_empty_or_missing_still_prints_codebook_warns(self):
+        for cfg in ({"sources": {}}, {}):
+            self.project({"codebook.md": book(("k", "a"), ("k", "b"))},
+                         {"codebook": "codebook.md", **cfg})
+            code, out, err = run(NEW, "--root", str(self.tmp))
+            self.assertNotIn(b"Traceback", err)
+            self.assertEqual([l for l in lines(out) if "codebook:" in l],
+                             ["WARN  codebook: codebook.md:6: duplicate column k (first on line 5)"])
+        (self.tmp / "codebook.md").unlink()
+        self.project({}, {"codebook": "codebook.md"})
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        self.assertEqual([l for l in lines(out) if "codebook:" in l], ["WARN  codebook: codebook.md not found"])
+
+    # AC5a
+    def test_unsafe_and_long_names_are_printed_safe(self):
+        raw = "esc\x1b[31m" + "L" * 80
+        code, cb = self.check({}, book((raw, "defined")), raw={
+            "data/a.csv": ("ok,\"tab\there\"," + raw + "x\n").encode(), "data/b.csv": (raw + "\n").encode()})
+        self.assertEqual(len(cb), 1)  # b.csv's column is defined by the raw name
+        self.assertNotIn("\x1b", cb[0])
+        self.assertNotIn("\t", cb[0])
+        self.assertIn("ok, tab?here, esc?[31m" + "L" * 49 + "...", cb[0])
+        self.assertIn("data/a.csv", cb[0])
+
+    # AC6
+    def test_only_the_first_line_is_read(self):
+        code, cb = self.check({}, book(("a", "m"), ("b", "m")), raw={"data/a.csv": b"a,b\n\xff\xfe,\x00\n"})
+        self.assertEqual(cb, [])
+
+    def test_formats_variants(self):
+        variants = {
+            "bom.csv": b"\xef\xbb\xbfa,b\n1,2\n",
+            "semi.csv": b"a;b\n1;2\n",
+            "tab.csv": b"a\tb\n1\t2\n",
+            "quoted.csv": b'"a, one","b ""q"""\n1,2\n',
+            "crlf.csv": b"a,b\r\n1,2\r\n",
+            "cr.csv": b"a,b\r1,2\r3,4\r",
+            "nonl.csv": b"a,b",
+        }
+        rows = [("a", "m"), ("b", "m"), ("a, one", "m"), ('b "q"', "m")]
+        code, cb = self.check({}, book(*rows), raw={f"data/{k}": v for k, v in variants.items()})
+        self.assertEqual(cb, [])
+
+    def test_template_and_non_csv(self):
+        shutil.copyfile(HERE.parent / "templates" / "codebook.md", self.tmp / "tcb.md")
+        code, cb = self.check({}, None, codebook="tcb.md", raw={
+            "data/a.csv": b"k\n", "data/t.xlsx": b"\xff\xff", "data/t.parquet": b"\xff", "data/t.json": b"\xff",
+            "data/t.tsv": b"\xff", "data/skip.CSV.bak": b"\xff"})
+        self.assertEqual(cb, ["WARN  codebook: data/a.csv: 1 column not defined in tcb.md: k"])
+
+    def test_table_bounds_separator_and_second_table(self):
+        text = ("# x\n\n| Column | Meaning |\n| --- | --- |\n| a | ok |\n\n| Column | Meaning |\n| --- | --- |\n| b | ok |\n")
+        code, cb = self.check({"data/a.csv": "a,b,---\n"}, text)
+        self.assertEqual(cb, ["WARN  codebook: data/a.csv: 2 columns not defined in codebook.md: b, ---"])
+
+    def test_codebook_crlf_bom_and_backticks(self):
+        text = "\ufeff| `Column` | **Meaning** |\r\n| --- | --- |\r\n| `a` | ok |\r\n"
+        code, cb = self.check({"data/a.csv": "a\n"}, None, raw={"codebook.md": text.encode("utf-8")})
+        self.assertEqual(cb, [])
+
+    def test_explicit_file_and_duplicate_listing(self):
+        code, cb = self.check({"data/a.csv": "k\n"}, book(), data=("data/a.csv", "data", "data/a.csv"))
+        self.assertEqual(cb, ["WARN  codebook: data/a.csv: 1 column not defined in codebook.md: k"])
+
+    # AC7
+    def test_symlinks_out_are_not_read(self):
+        (self.tmp / "out").mkdir()
+        (self.tmp / "out" / "o.csv").write_text("leaked\n", encoding="utf-8")
+        (self.tmp / "data").mkdir()
+        try:
+            os.symlink(self.tmp / "out" / "o.csv", self.tmp / "data" / "link.csv")
+            os.symlink(self.tmp / "out", self.tmp / "data" / "linkdir", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symlinks here")
+        code, cb = self.check({"data/a.csv": "k\n"}, book())
+        self.assertEqual(cb, ["WARN  codebook: data/a.csv: 1 column not defined in codebook.md: k"])
+
+    # AC8
+    def test_bad_config_type_fails(self):
+        for bad in (5, ["a"], True, {"a": 1}):
+            self.project({}, {"codebook": bad})
+            code, out, err = run(NEW, "--root", str(self.tmp))
+            self.assertEqual(code, 1)
+            self.assertIn('"codebook" must be a string', out.decode("utf-8"))
+
+    def test_off_values_are_silent(self):
+        for off in ("", False, None):
+            self.project({"data/a.csv": "k\n"}, {"codebook": off, "sources": {"data": ["data"]}})
+            code, out, err = run(NEW, "--root", str(self.tmp))
+            self.assertNotIn("codebook", out.decode("utf-8"))
+
+
+class CodebookByteIdentity(Tmp):
+    def test_off_or_missing_key_same_as_without_the_key(self):
+        for cb in (None, "", False):
+            root = self.tmp / f"p{cb!r}"
+            shutil.copytree(FIX / "md_project", root)
+            (root / "data").mkdir()
+            (root / "data" / "x.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+            cfgp = root / "research.config.json"
+            cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+            cfg["sources"] = {"data": ["data/x.csv", "data"]}
+            cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+            plain = [run(OLD, "--root", str(root)), run(NEW, "--root", str(root), "--json")]
+            if cb is not None:
+                cfg["codebook"] = cb
+                cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+            for extra, ref in zip(((), ("--json",)), plain):
+                got = run(NEW, "--root", str(root), *extra)
+                self.assertEqual(got[:2], ref[:2])
+                self.assertNotIn(b"codebook", got[1])
+
+
+class CodebookDocs(unittest.TestCase):
+    def read(self, *parts):
+        return HERE.parent.joinpath(*parts).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    def test_writing_rule(self):
+        t = self.read("skills", "research-rules", "references", "paper-writing.md")
+        self.assertIn("needs-author", t)
+        self.assertIn("codebook", t)
+        self.assertIn("do not infer it from the column's name or values", t)
+
+    def test_readers_name_the_codebook(self):
+        for skill in ("draft-section", "mock-review", "revise", "figure"):
+            self.assertIn("`codebook`", self.read("skills", skill, "SKILL.md"), skill)
+
+    def test_research_init(self):
+        t = self.read("skills", "research-init", "SKILL.md")
+        self.assertIn("templates/codebook.md", t)
+        ask = t.split("## 1. Ask")[1].split("## 2.")[0]
+        self.assertEqual(len(re.findall(r"^\d+\. ", ask, re.M)), 5)
+
+    def test_config_template_and_docs(self):
+        self.assertIn('"codebook": ""', self.read("templates", "research.config.json"))
+        self.assertIn("codebook", self.read("docs", "GUIDE.md"))
+        readme = self.read("README.md")
+        line = next(l for l in readme.splitlines() if l.startswith("- **Local scripts.**"))
+        self.assertIn("codebook", line)
+        self.assertIn("first line of each `.csv`", line)
+        self.assertIn("`codebook`", readme)
+        self.assertIn("codebook", self.read("templates", "CLAUDE.md"))
+        self.assertIn("codebook", self.read("skills", "research-rules", "SKILL.md"))
+        self.assertIn("codebook", self.read("skills", "research-rules", "references", "results-format.md"))
 
 
 if __name__ == "__main__":

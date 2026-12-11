@@ -78,6 +78,7 @@ Project settings live in `research.config.json`:
 | `tex` | `.tex` files the checker reads (`\input` and `\include` are followed). Empty means no tex checks |
 | `results` | The file that holds every number the paper may use (e.g. `results.md`) |
 | `open_items` | The open-items register (default `open-items.md`). `""` or `false` turns the open-items report off |
+| `codebook` | The data codebook (e.g. `data/codebook.md`), a table that says what each data column means. With it set, the checker warns about `.csv` columns under `sources.data` that it does not define. Default `""`: off |
 | `sources.method` | Files that describe the method, read together with the plan's Method section |
 | `sources.data`, `sources.code` | Where figure data and experiment code live |
 | `strict` | `true`: a citation with no location is a FAIL, not backlog |
@@ -103,13 +104,14 @@ Example for a paper project:
   "bibs": ["bib/references_papers.bib", "bib/references_web.bib", "references.bib"],
   "tex": ["main.tex"],
   "results": "results.md",
+  "codebook": "data/codebook.md",
   "sources": {"method": ["notes/method.md"], "data": ["data/"], "code": ["code/"]},
   "paper": {"venue": "ExampleConf 2027", "page_limit": 8, "cutoff_date": "2026-09-01", "anonymous": true},
   "zotero": {"collection": "My Paper", "collection_key": "AB12CD34", "pdf_folder": "D:/Zotero_Library/My Paper"}
 }
 ```
 
-Without `tex`, `strict`, `results` and `sources`, and with no rows in `open-items.md`, the checker prints the same output as v0.1.0, except for the bug fixes listed in the [changelog](CHANGELOG.md). `--json` prints the result as one JSON object. Exit codes: 0 PASS, 1 FAIL, 2 bad command line.
+Without `tex`, `strict`, `results`, `sources` and `codebook`, and with no rows in `open-items.md`, the checker prints the same output as v0.1.0, except for the bug fixes listed in the [changelog](CHANGELOG.md). `--json` prints the result as one JSON object. Exit codes: 0 PASS, 1 FAIL, 2 bad command line.
 
 ## Writing a paper
 
@@ -153,7 +155,7 @@ Facts come only from sources opened in the session. Bib entries are built from f
 - **Zotero.** The `zotero-mcp` server reads your library through Zotero desktop on `localhost:23119`, and writes item metadata and collections through `api.zotero.org` with your API key. It never uploads files.
 - **Library search.** `/find-gap` searches every Zotero library on this computer, group libraries included, and the check file it writes names the works it finds there. Writes go only to the project's collection.
 - **Literature lookups.** `/find-gap` and `/add-papers` query `export.arxiv.org`, `arxiv.org`, `api.crossref.org`, `doi.org` and `api.semanticscholar.org`, and may open venue pages and run web searches. Queries contain your search terms and paper identifiers; the citation lookups on Semantic Scholar send the arXiv id or DOI of each work they start from.
-- **Local scripts.** `scripts/check_citations.py` (reads the files named in the config and the open-items register), `scripts/save_review.py` (writes one new file in `reviews/`), `scripts/commit_gate.py` (the hook) and `scripts/audit_citations.py` (`/audit-citations`; reads the tex and bib files, reads item metadata and PDF full text from Zotero desktop on `localhost:23119`, and writes only under `audits/`). All are standard-library Python.
+- **Local scripts.** `scripts/check_citations.py` (reads the files named in the config, the open-items register and, with `codebook` set, the codebook and the first line of each `.csv` under `sources.data`), `scripts/save_review.py` (writes one new file in `reviews/`), `scripts/commit_gate.py` (the hook) and `scripts/audit_citations.py` (`/audit-citations`; reads the tex and bib files, reads item metadata and PDF full text from Zotero desktop on `localhost:23119`, and writes only under `audits/`). All are standard-library Python.
 - **`/audit-citations`** sends the cited sentences and the cited papers' full text to the model provider your Claude Code session already uses, as any file Claude reads would be. If the project's collection is in a group library, or a project without a collection key falls back to your group libraries, that includes PDFs other members added under their own sharing terms. The script talks to Zotero on `localhost` directly, never through a system proxy. Without `--online` it sends nothing anywhere else. With `/audit-citations --online` it also sends, for each bib entry cited in the audited section, its DOI to `api.crossref.org`, or, when it has no DOI or a new-style arXiv DOI, its arXiv id to `export.arxiv.org` (only new-style ids such as `2101.12345` are recognised; Crossref gets one DOI per request, arXiv up to 50 ids per request three seconds apart, with a User-Agent that gives this plugin's repository name, version and URL and no email; requests go to those two hosts only, with no redirects elsewhere, and through your system proxy if one is set), so those services can see which papers the section cites; titles, sentences and your text are not sent. The cached text in `audits/.cache/` stays on your computer; `audit_citations.py clean` deletes it.
 - **`/figure`** runs the plotting scripts it writes under `figures/` without asking each time, and may run `dot` and `pdflatex`. It does not run your experiment code.
 - Your API key is stored in the OS credential store. It is not written to any project file.

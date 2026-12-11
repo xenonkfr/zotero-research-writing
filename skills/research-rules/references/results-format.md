@@ -25,7 +25,7 @@ Rules:
 - **`Source`** line under each heading: the data file and the command or script that produced the table, with the date. A path here should lie under `sources.data` or `sources.code`.
 - Add columns if an experiment needs them. Keep `id` and `value`.
 
-A CSV file with the same columns also works, if `results` points to it. Use one file. If the numbers are spread over several CSVs, list those under `sources.data` and copy the values the paper states into the results file.
+A CSV file with the same columns also works, if `results` points to it. Use one file. If the numbers are spread over several CSVs, list those under `sources.data` and copy the values the paper states into the results file. What each data column means belongs in the codebook (the `codebook` key), not in the results file; the results format does not change.
 
 ## What is not in the file
 

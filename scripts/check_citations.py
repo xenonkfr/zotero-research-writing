@@ -7,7 +7,8 @@ command line, including an unknown option). --json prints one JSON object
 instead of the text report. Stdlib only.
 The checker reads only the files listed in the config (docs, bibs, tex) and
 the files those tex files \\input or \\include, plus the open-items register
-(open_items); checks/ is never read unless someone lists it.
+(open_items) and, when "codebook" is set, the codebook and the first line of each
+.csv under sources.data; checks/ is never read unless someone lists it.
 
 Citation format:  [Name](url) [@key, location]
 
@@ -20,7 +21,11 @@ research.config.json keys used here:
   tex                   (opt-in) .tex files to check, relative to the root, e.g. ["main.tex"]
   strict                (opt-in) true: a citation with no location is a FAIL, not backlog
   results, sources      (opt-in) paths the paper draws on; a path that is set but
-                        missing is a WARN. Their contents are not read.
+                        missing is a WARN. Their contents are not read, except that
+                        with "codebook" set the first line of each .csv under
+                        sources.data is.
+  codebook              (opt-in) path of the data codebook; "" or false (the default)
+                        turns the codebook reading and report off
   open_items            path of the open-items register (default "open-items.md");
                         "" or false turns the open-items reading and report off
 Other keys (plan, paper, zotero, ...) are ignored.
@@ -59,13 +64,31 @@ Open items (never a FAIL; the exit code does not change because of them):
     and a path outside the project. A missing register is a WARN only when a
     marker carries an id. With no register and no id nothing is printed.
   - It cannot tell whether an id was reused after its row was deleted.
+
+Codebook (only when "codebook" is set; never a FAIL, the exit code does not change):
+  - The codebook is a Markdown table whose header row holds Column and Meaning
+    (Unit, File and Source are optional). The first such table is used; it ends at
+    the first line that does not start with "|". A Meaning that is empty, "?" or
+    starts with TODO counts as undefined. A File cell limits a row to those CSVs.
+  - Only the first line of each .csv named in sources.data, or found under a
+    sources.data folder, is read; data rows never are. At most 50 CSVs and 5000
+    folder entries are looked at, and symlinks that leave the project are skipped.
+  - One WARN per CSV lists its header columns the codebook does not define (at most
+    20 names, each cut at 60 characters, control characters shown as "?"). Other
+    WARNs: a codebook that is missing, outside the project, not a file, not UTF-8 or
+    without a table; a duplicate codebook row; a CSV that is empty, not UTF-8, has a
+    duplicate column or a header over 64 KiB; a sources.data path outside the project;
+    either cap reached. Parquet, Excel, JSON and TSV files are not read.
 """
 import argparse
 import bisect
+import csv
+import itertools
 import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -90,6 +113,10 @@ OI_ID = re.compile(r"\[\s*OI-(\d+)\s*\]", re.I)
 OI_ROW = re.compile(r"OI-(\d+)", re.I)
 OI_STATES = ("open", "needs-author", "needs-run", "needs-decision", "closed")
 OI_DEFAULT = "open-items.md"
+CB_MAX_CSV = 50
+CB_MAX_ENTRIES = 5000
+CB_MAX_NAMES = 20
+CB_MAX_HEADER = 65536
 
 
 class ConfigError(Exception):
@@ -148,9 +175,15 @@ def load_config(root):
         open_items = ""
     elif not isinstance(open_items, str):
         raise ConfigError(f'{CONFIG_NAME}: "open_items" must be a string')
+    codebook = cfg.get("codebook")
+    if codebook is None or codebook is False:
+        codebook = ""
+    elif not isinstance(codebook, str):
+        raise ConfigError(f'{CONFIG_NAME}: "codebook" must be a string')
     docs = cfg.get("docs", ["plan.md", "verification.md"])
     tex = cfg.get("tex") or []
     return {
+        "codebook": codebook,
         "open_items": open_items,
         "results": results,
         "sources": sources,
@@ -398,6 +431,233 @@ def open_items_report(rel, status, items, markers):
     data = {"register": rel if status == "ok" else None, "items": items if status == "ok" else [], "markers": markers}
     return warns, lines, data
 
+def safe(text):
+    """text made safe to print: control characters become "?", more than 60 characters are cut."""
+    text = "".join("?" if unicodedata.category(c).startswith("C") else c for c in text)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def cb_cells(line):
+    cells = re.split(r"(?<!\\)\|", line.strip())[1:]
+    if cells and not cells[-1].strip():
+        cells.pop()
+    return [c.replace("\\|", "|").strip() for c in cells]
+
+
+def cb_files(cell):
+    """The normalised file names of a File cell; an empty list means every CSV."""
+    out = []
+    for f in cell.replace("`", "").split(","):
+        f = f.strip().replace("\\", "/")
+        if f.startswith("./"):
+            f = f[2:]
+        if f:
+            out.append(f.casefold() if os.name == "nt" else f)
+    return out
+
+
+def read_codebook(root, rel):
+    """(ok, rows, warns) for the codebook at rel. ok is False when it cannot be used (one WARN).
+
+    rows is a list of {"name", "defined", "files", "line"}."""
+    shown = safe(rel)
+    try:
+        path = (root / rel).resolve()
+        path.relative_to(root.resolve())
+    except ValueError:
+        return False, [], [f"codebook: {shown} is outside the project"]
+    except OSError:
+        return False, [], [f"codebook: {shown} cannot be read"]
+    if path.exists() and not path.is_file():
+        return False, [], [f"codebook: {shown} is not a file"]
+    if not path.is_file():
+        return False, [], [f"codebook: {shown} not found"]
+    try:
+        text = read_utf8(path)
+    except OSError:
+        return False, [], [f"codebook: {shown} cannot be read"]
+    if text is None:
+        return False, [], [f"codebook: {shown}: not valid UTF-8 (save the file as UTF-8)"]
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    rows, warns, head = [], [], None
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip().startswith("|"):
+            if head is not None:
+                break  # the table ended; later tables are ignored
+            continue
+        cells = cb_cells(line)
+        if head is None:
+            names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+            if "column" in names and "meaning" in names:
+                head = names
+            continue
+        if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
+            continue  # the separator row
+        cell = {h: cells[i] if i < len(cells) else "" for i, h in reversed(list(enumerate(head)))}
+        name = cell.get("column", "").replace("`", "").strip()
+        if not name:
+            continue
+        meaning = cell.get("meaning", "").strip()
+        files = cb_files(cell.get("file", ""))
+        dup = next((r for r in rows if r["name"] == name
+                    and (not r["files"] or not files or set(r["files"]) & set(files))), None)
+        if dup:
+            warns.append(f"codebook: {shown}:{n}: duplicate column {safe(name)} (first on line {dup['line']})")
+            continue
+        rows.append({"name": name, "files": files, "line": n,
+                     "defined": bool(meaning) and meaning != "?" and not meaning.upper().startswith("TODO")})
+    if head is None:
+        return False, [], [f"codebook: {shown}: no table with Column and Meaning columns"]
+    return True, rows, warns
+
+
+def walk_csvs(root, entries, warns):
+    """Yield the .csv files named in, or under, the sources.data entries.
+
+    At most CB_MAX_CSV files are yielded and at most CB_MAX_ENTRIES folder entries are
+    looked at in all; a folder is read lazily, so a huge folder is never listed in full.
+    Within a folder the files come by name, then the subfolders by name. Symlinked folders
+    are not followed, and a file that resolves outside the project is skipped."""
+    base = root.resolve()
+    seen, entry_count, csv_count = set(), 0, 0
+
+    def take(p):
+        """The resolved path if p is a .csv inside the project that was not seen yet."""
+        if p.suffix.lower() != ".csv":
+            return None
+        try:
+            r = p.resolve()
+            r.relative_to(base)
+        except (OSError, ValueError):
+            return None
+        if r in seen:
+            return None
+        seen.add(r)
+        return r
+
+    for entry in entries:
+        if entry.lower().startswith(("http://", "https://")):
+            continue
+        try:
+            top = (root / entry).resolve()
+            exists = top.exists()
+            if exists:
+                top.relative_to(base)
+        except ValueError:
+            warns.append(f"codebook: sources.data {safe(entry)} is outside the project; not read")
+            continue
+        except OSError:
+            continue
+        if not exists:
+            continue  # already reported as not found
+        stack = [top]
+        while stack:
+            folder = stack.pop()
+            if folder.is_dir():
+                try:
+                    with os.scandir(folder) as it:
+                        chunk = list(itertools.islice(it, CB_MAX_ENTRIES - entry_count + 1))
+                except OSError:
+                    continue
+                over = entry_count + len(chunk) > CB_MAX_ENTRIES
+                chunk = chunk[:CB_MAX_ENTRIES - entry_count]
+                entry_count += len(chunk)
+                files, dirs = [], []
+                for e in chunk:
+                    try:
+                        is_dir = e.is_dir(follow_symlinks=False)
+                        is_file = not is_dir and e.is_file()
+                    except OSError:
+                        continue
+                    if is_dir and not e.name.startswith("."):
+                        dirs.append(e.name)
+                    elif is_file:
+                        files.append(e.name)
+                found = [folder / n for n in sorted(files)]
+            else:
+                over, dirs, found = False, [], [folder]
+            for p in found:
+                r = take(p)
+                if r is None:
+                    continue
+                if csv_count >= CB_MAX_CSV:
+                    warns.append(f"codebook: more than {CB_MAX_CSV} CSV files under sources.data; "
+                                 f"only the first {CB_MAX_CSV} were read")
+                    return
+                csv_count += 1
+                yield r
+            if over:
+                warns.append(f"codebook: sources.data has more than {CB_MAX_ENTRIES} files and folders; "
+                             f"stopped walking after {CB_MAX_ENTRIES}")
+                return
+            stack.extend(folder / d for d in sorted(dirs, reverse=True))
+
+
+def csv_delimiter(line):
+    """The delimiter that occurs most often outside quotes; a tie goes to the comma."""
+    counts = {",": 0, ";": 0, "\t": 0}
+    quoted = False
+    for c in line:
+        if c == '"':
+            quoted = not quoted
+        elif not quoted and c in counts:
+            counts[c] += 1
+    return max(counts, key=lambda d: counts[d])
+
+
+def csv_header(path, shown):
+    """(names, warns): the column names in the first line of the CSV at path."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(CB_MAX_HEADER + 1)
+    except OSError:
+        return [], [f"codebook: {shown}: cannot be read"]
+    cut = [i for i in (data.find(b"\r"), data.find(b"\n")) if i >= 0]
+    if not cut and len(data) > CB_MAX_HEADER:
+        return [], [f"codebook: {shown}: header line longer than 64 KiB; not read"]
+    line = data[:min(cut)] if cut else data
+    try:
+        line = line.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return [], [f"codebook: {shown}: not valid UTF-8; header not read"]
+    if not line.strip():
+        return [], [f"codebook: {shown}: empty; no header row"]
+    try:
+        cells = next(csv.reader([line], delimiter=csv_delimiter(line)))
+    except (csv.Error, StopIteration):
+        return [], [f"codebook: {shown}: header could not be parsed"]
+    cells = [c.strip() for c in cells if c.strip()]
+    names = list(dict.fromkeys(cells))
+    warns = [f"codebook: {shown}: duplicate column {safe(n)}" for n in names if cells.count(n) > 1]
+    return names, warns
+
+
+def codebook_warns(root, rel, data_paths):
+    """The WARN lines for the codebook and the CSV headers under sources.data."""
+    ok, rows, warns = read_codebook(root, rel)
+    if not ok:
+        return warns  # one WARN, and no per-column WARNs
+    base = root.resolve()
+    for path in walk_csvs(root, data_paths, warns):
+        rel_csv = path.relative_to(base).as_posix()
+        shown = safe(rel_csv)
+        names, w = csv_header(path, shown)
+        warns.extend(w)
+        key = rel_csv.casefold() if os.name == "nt" else rel_csv
+        base_name = key.rsplit("/", 1)[-1]
+
+        def covers(r):
+            return not r["files"] or any(f == key or ("/" not in f and f == base_name) for f in r["files"])
+        defined = {r["name"] for r in rows if r["defined"] and covers(r)}
+        missing = [n for n in names if n not in defined]
+        if missing:
+            more = f", and {len(missing) - CB_MAX_NAMES} more" if len(missing) > CB_MAX_NAMES else ""
+            k = len(missing)
+            warns.append(f"codebook: {shown}: {k} column{'s' if k != 1 else ''} not defined in {safe(rel)}: "
+                         + ", ".join(safe(n) for n in missing[:CB_MAX_NAMES]) + more)
+    return warns
+
 
 def stop(message, code, as_json):
     """Report an error that ends the run before any file is checked."""
@@ -437,6 +697,8 @@ def main(argv):
         warns.append(f"results: {cfg['results']} not found")
     for kind, paths in cfg["sources"].items():
         warns.extend(f"sources.{kind}: {p} not found" for p in paths if not (root / p).exists())
+    if cfg["codebook"]:
+        warns.extend(codebook_warns(root, cfg["codebook"], cfg["sources"].get("data", [])))
 
     for doc in cfg["docs"]:
         path = root / doc
