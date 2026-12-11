@@ -57,6 +57,7 @@ The `paper.anonymous` setting decides how the front matter and the text are writ
 - Do not repeat "Figure x" inside a caption.
 - Tables use `booktabs` (`\toprule`, `\midrule`, `\bottomrule`), and also sit before the Conclusion.
 - Draw diagrams with TikZ, matplotlib or Graphviz. Do not use image-generation models.
+- Every figure in the tex has a row in `figures/manifest.md` (key `figures_manifest`) naming its script, its data files and the results rows it plots; `/figure` writes the row. A figure with no known source is written `external: <where from>`; if its source is needed, add an open item. The checker warns when a figure has no row or when its script, data or rows changed since the figure was made.
 
 ## Citations
 

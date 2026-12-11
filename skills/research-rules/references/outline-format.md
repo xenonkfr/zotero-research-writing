@@ -41,6 +41,8 @@ Rules:
 - `objective` says what the figure must show. For a plot, name the chart type.
 - `aspect_ratio` is width:height, e.g. 16:9, 4:3, 1:1. It sets the figure size.
 
+The plotting plan says what to draw; what was drawn (script, data files, results rows) is in `figures/manifest.md`.
+
 ## Citation needs
 
 A list of works to cite, one per line, as `Author (Exact Title)`. Add every dataset, baseline, metric, method and foundational model the paper names, including well-known ones. Each item points to one unambiguous paper.
