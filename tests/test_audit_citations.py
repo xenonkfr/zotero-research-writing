@@ -192,6 +192,143 @@ class Quotes(unittest.TestCase):
         self.assertEqual(wrapped.split(), text.split())
 
 
+EN = ("The retrieval model reads the question and the passages that are returned for it, and it scores "
+      "each passage with a small network. We found that the scores of this network are stable when the "
+      "number of passages is changed, which is one of the reasons for the design that we chose. In our "
+      "experiments the system was tested on three corpora and it has also been compared with a strong "
+      "baseline from the literature. The results are reported in the next section, together with the "
+      "cost of each run and an analysis of the errors that are made by both systems. ")
+
+
+def repeat(par, chars=3000, words=400):
+    out = par
+    while (sum(1 for c in out if not c.isspace()) < chars
+           or len(re.findall(r"[^\W\d_]+", out)) < words):
+        out += par
+    return out
+
+
+def shift(text, n):
+    return "".join(c if c.isspace() else chr(ord(c) + n) for c in text)
+
+
+class Unreadable(unittest.TestCase):
+    def check(self, text, verdict, words=300, chars=2000):
+        self.assertGreaterEqual(sum(1 for c in text if not c.isspace()), chars)
+        if words:
+            self.assertGreaterEqual(len(re.findall(r"[^\W\d_]+", text)), words)
+        self.assertEqual(ac.text_verdict(text), verdict)
+        self.assertEqual(ac.unreadable(text), verdict in ("marks", "shifted"))
+
+    def test_shifted_minus_29(self):
+        self.check(shift(repeat(EN), -29), "shifted")
+
+    def test_shifted_plus_3(self):
+        self.check(shift(repeat(EN), 3), "shifted")
+
+    def test_cid_text(self):
+        t = repeat(EN)
+        words = t.split()
+        marked = " ".join("(cid:%d)(cid:%d)" % (i, i + 1) if i % 5 else w for i, w in enumerate(words))
+        self.check(marked, "marks", words=0, chars=1000)
+
+    def test_replacement_char_text(self):
+        t = repeat(EN)
+        self.check("".join("\ufffd" if i % 5 else c for i, c in enumerate(t)), "marks", words=0, chars=1000)
+
+    def test_listed_languages(self):
+        de = ("Das Modell liest die Frage und die Textstellen, die dafür geliefert werden, und es bewertet "
+              "jede Stelle mit einem kleinen Netz. Wir haben gezeigt, dass die Werte nicht von der Anzahl "
+              "der Stellen abhängen, und das ist auch der Grund für den Entwurf, der gewählt wird. ")
+        fr = ("Le modèle lit la question et les passages qui sont donnés pour elle, et il note chaque "
+              "passage avec un petit réseau. Nous avons montré que les scores ne changent pas dans la "
+              "plupart des cas, et c'est la raison pour laquelle ce choix est fait par les auteurs. ")
+        es = ("El modelo lee la pregunta y los pasajes que se devuelven para ella, y puntúa cada uno de "
+              "los pasajes con una red pequeña. Hemos visto que las puntuaciones del modelo no cambian "
+              "con el número de los pasajes, y es la razón por la que se eligió el diseño. ")
+        for par in (EN, de, fr, es):
+            self.check(repeat(par, 2000, 300), "common words")
+
+    def test_ligatures_and_quotes(self):
+        t = repeat(EN.replace("fi", "\ufb01").replace("\"", "") + "\u201cThe system\u2019s answer\u201d is shown. ")
+        self.check(t, "common words")
+
+    def test_formula_heavy(self):
+        par = ("The loss is L = \u03a3 w_i x_i^2 + \u03bb |w|, with 0.5 < \u03bb < 2 and x \u2208 R^n. "
+               "Table 3: 12.4 13.1 9.8 7.7 | 55.2 56.0 40.1 38.9 | 1 2 3 4 5 6 7 8 9 10 11 12. "
+               "We note that the bound of the loss is tight for the data in the table. ")
+        self.check(repeat(par, 2000, 300), "common words")
+
+    def test_unlisted_latin_languages(self):
+        pl = ("Model czyta pytanie oraz fragmenty, które zostały zwrócone, a następnie ocenia każdy "
+              "fragment małą siecią. Okazało się, że wyniki sieci pozostają stabilne, gdy zmienia się "
+              "liczba fragmentów, i dlatego wybrano taki układ. Badania przeprowadzono trzykrotnie. ")
+        cs = ("Model čte otázku a úryvky, které jsou vráceny, a každý úryvek ohodnotí malou sítí. "
+              "Zjistili jsme, že výsledky sítě zůstávají stabilní, když změníme počet úryvků, a proto "
+              "byl zvolen právě takový návrh. Pokusy byly provedeny třikrát. ")
+        tr = ("Model soruyu ve geri döndürülen parçaları okur, ardından her parçayı küçük bir ağla "
+              "puanlar. Ağın puanlarının parça sayısı değiştiğinde kararlı kaldığını gördük, bu yüzden "
+              "böyle bir tasarım seçildi. Deneyler üç kez yapıldı. ")
+        vi = ("Mô hình đọc câu hỏi và các đoạn văn được trả về, sau đó chấm điểm từng đoạn bằng một "
+              "mạng nhỏ. Chúng tôi thấy rằng điểm số của mạng vẫn ổn định khi số đoạn văn thay đổi, "
+              "và vì vậy thiết kế này đã được chọn. Các thí nghiệm được thực hiện ba lần. ")
+        for par in (pl, cs, tr, vi):
+            self.check(repeat(par, 2000, 300), "no shift")
+
+    def test_non_latin(self):
+        ru = ("Модель читает вопрос и найденные отрывки, а затем оценивает каждый отрывок небольшой "
+              "сетью. Мы выяснили, что оценки сети остаются стабильными при изменении числа отрывков. ")
+        zh = "该模型读取问题和返回的段落，然后用一个小型网络为每个段落打分。我们发现网络的得分在段落数量变化时保持稳定。"
+        self.check(repeat(ru, 2000, 300), "non-Latin")
+        self.check(zh * 60, "non-Latin", words=0)
+
+    def test_partial_cid_markers(self):
+        words = repeat(EN, 2000, 300).split()
+        t = " ".join("(cid:%d)" % i if i % 10 == 3 else w for i, w in enumerate(words))
+        self.assertGreater(t.count("(cid:"), 20)
+        self.check(t, "common words")
+
+    def test_short_text(self):
+        t = shift(EN, -29)[:600]
+        self.assertLess(sum(1 for c in t if not c.isspace()), 1000)
+        self.check(t, "short", words=0, chars=0)
+
+    def test_run_together_text(self):
+        t = "".join(repeat(EN, 2000, 300).split())
+        self.check(t, "few words", words=0, chars=1000)
+
+
+class UnreadableFetch(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.cache, ignore_errors=True)
+        self.texts = {}
+        orig = ac.zget
+        self.addCleanup(setattr, ac, "zget", orig)
+        ac.zget = self.fake
+
+    def fake(self, path, params=None):
+        if path == "/users/0/items/AAA/children":
+            return [{"data": {"key": a, "contentType": "application/pdf"}} for a in self.texts]
+        for a, t in self.texts.items():
+            if path == f"/users/0/items/{a}/fulltext":
+                return {"content": t}
+        raise AssertionError(path)
+
+    def test_unreadable_pdf(self):
+        self.texts = {"P1": shift(repeat(EN), -29)}
+        r = ac.fetch_one("k", ("/users/0", "AAA", "key"), self.cache)
+        self.assertEqual(r, {"status": "unreadable text", "matched": "key", "library": "/users/0"})
+        self.assertFalse((self.cache / ac.key_file("k")).exists())
+
+    def test_next_pdf_after_unreadable(self):
+        good = repeat(EN)
+        self.texts = {"P1": shift(good, -29), "P2": good}
+        r = ac.fetch_one("k", ("/users/0", "AAA", "key"), self.cache)
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual((self.cache / ac.key_file("k")).read_text(encoding="utf-8").split(), good.split())
+
+
 class EndToEnd(Project):
     def setUp(self):
         super().setUp()
@@ -263,6 +400,25 @@ class EndToEnd(Project):
         code, out = run(self.tmp, "verify", "--in", "q.json")
         self.assertEqual(code, 0, out)
         self.assertIn("r4\tdelta2022\tquote found", out)
+
+    def test_unreadable_text_end_to_end(self):
+        (self.tmp / "texts" / "alpha2020.txt").write_text(shift(repeat(EN), -29), encoding="utf-8")
+        for args in (["rows"], ["bib"]):
+            run(self.tmp, *args)
+        code, out = run(self.tmp, "fetch", "--text-dir", "texts")
+        lines = out.splitlines()
+        self.assertIn("TEXT  alpha2020\tunreadable text", lines)
+        self.assertIn("COUNT papers=5 with_text=3", lines)
+        self.assertFalse((self.tmp / "audits" / ".cache" / ac.key_file("alpha2020")).exists())
+        (self.tmp / "q.json").write_text(json.dumps({"r1": None}), encoding="utf-8")
+        code, out = run(self.tmp, "verify", "--in", "q.json")
+        self.assertIn("r1\talpha2020\tno source text (unreadable text)", out)
+        self.assertIn('"no source text"=2', out)
+        run(self.tmp, "report", "--date", "2026-01-02")
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        section = text.split("## No source text (2)")[1].split("## Quote found")[0]
+        self.assertIn("### r1 \u00b7 sections/related.tex:3, `alpha2020`", section)
+        self.assertIn("unreadable text", section)
 
     def test_report_caps_and_escapes_quotes(self):
         long = "Dense attention remains the default choice in prior systems because it is simple"
@@ -377,6 +533,10 @@ class MoreQuotes(unittest.TestCase):
     def test_truncated_paper_with_no_quote_is_no_source_text(self):
         r = self.check({"status": "ok", "truncated": True, "pages": "100 of 140"}, {"r1": None})
         self.assertTrue(r.startswith("no source text (truncated"), r)
+
+    def test_unreadable_status_is_no_source_text(self):
+        r = self.check({"status": "unreadable text"}, {"r1": None})
+        self.assertEqual(r, "no source text (unreadable text)")
 
     def test_too_many_pieces(self):
         q = "alpha beta gamma ... delta epsilon zeta ... eta theta alpha ... beta gamma delta"

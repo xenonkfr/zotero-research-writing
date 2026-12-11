@@ -18,7 +18,10 @@ bib     Bib entries cited in those rows that lack required fields for their type
         year, first author or title. Nothing else is sent; without --online nothing is sent.
 fetch   For each cited key, the full text of its PDF from Zotero's own full-text index
         (Zotero desktop, localhost:23119), cached in audits/.cache/. --text-dir loads
-        <key>.txt files from a folder instead.
+        <key>.txt files from a folder instead. Text that is mostly (at least half) (cid:N) or
+        U+FFFD marks, or that a fixed character shift turns into common English, German,
+        French, Spanish, Italian or Dutch words, gets the status "unreadable text" and is not
+        cached.
 verify  Reads a JSON file of offered quotes and checks each quote against the cached
         source text. A row is "quote", null, or {"quote": "...", "uncovered": ["...", ...]}:
         up to 3 pieces of the cited sentence the quote does not cover, each kept only if its
@@ -67,6 +70,7 @@ WRAP = 160
 FOUND = "quote found"
 NOT_FOUND = "no supporting quote found"
 NO_TEXT = "no source text"
+UNREADABLE = "unreadable text"
 
 SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}")
 # natbib and biblatex forms too; the checker's TEX_CITE knows only the classic ones.
@@ -682,6 +686,72 @@ def fetch_zotero(keys, bib, cache, collection=""):
     return status
 
 
+# Unreadable source text (see text_verdict). Fixed constants, not config options.
+UNREADABLE_MIN_CHARS = 1000
+UNREADABLE_MIN_WORDS = 200
+BAD_MARK_SHARE = 0.5
+LATIN_MIN_SHARE = 0.5
+FUNCTION_WORD_MIN_SHARE = 0.05
+SHIFT_MIN_SHARE = 0.15
+SHIFT_SAMPLE = 20000
+SHIFT_TARGETS = "etaoinsr"
+CID = re.compile(r"\(cid:\d+\)")
+FUNCTION_WORDS = frozenset((
+    "the of and to in is that for with as on by are this be from or an at which we it not can "
+    "was were has have its these their our also than but such into between when more each other "
+    "der die das und ist nicht mit von zu den des ein eine im auf für sich dem auch als wird werden "
+    "le la les et des du une est que dans pour par sur pas qui au aux ce il sont "
+    "el los las del en por con para una es se lo "
+    "di che per non sono della "
+    "het een van dat op niet zijn voor").split())
+
+
+def function_share(tokens):
+    if not tokens:
+        return 0.0
+    return sum(1 for t in tokens if t.casefold() in FUNCTION_WORDS) / len(tokens)
+
+
+def text_verdict(text):
+    """Name the rule that decided whether a source text is readable (first rule that applies):
+    short, marks, non-Latin, few words, common words, shifted, no shift."""
+    t = unicodedata.normalize("NFKC", text)
+    g = CID.sub("\ufffd", t)
+    chars = sum(1 for c in g if not c.isspace())
+    if chars < UNREADABLE_MIN_CHARS:
+        return "short"
+    if g.count("\ufffd") / chars >= BAD_MARK_SHARE:
+        return "marks"
+    letters = [c for c in CID.sub("", t) if c.isalpha()]
+    if letters and sum(1 for c in letters if unicodedata.name(c, "").startswith("LATIN")) / len(letters) < LATIN_MIN_SHARE:
+        return "non-Latin"
+    tokens = re.findall(r"[^\W\d_]+", CID.sub("", t))
+    if len(tokens) < UNREADABLE_MIN_WORDS:
+        return "few words"
+    if function_share(tokens) >= FUNCTION_WORD_MIN_SHARE:
+        return "common words"
+    sample = CID.sub("", text)[:SHIFT_SAMPLE]
+    freq = {}
+    for c in sample:
+        if not c.isspace():
+            freq[c] = freq.get(c, 0) + 1
+    for c in sorted(freq, key=lambda x: -freq[x])[:3]:
+        for target in SHIFT_TARGETS:
+            k = ord(target) - ord(c)
+            if k == 0:
+                continue
+            moved = "".join(c2 if c2.isspace() or not 0 <= ord(c2) + k <= 0x10FFFF else chr(ord(c2) + k)
+                            for c2 in sample)
+            if function_share(re.findall(r"[^\W\d_]+", moved)) >= SHIFT_MIN_SHARE:
+                return "shifted"
+    return "no shift"
+
+
+def unreadable(text):
+    """True when the text is mostly marks or a fixed character shift of readable text."""
+    return text_verdict(text) in ("marks", "shifted")
+
+
 def fetch_one(k, match, cache):
     lib, item, how = match
     pdfs = [c["data"]["key"] for c in zget(f"{lib}/items/{item}/children", {"format": "json"})
@@ -689,6 +759,7 @@ def fetch_one(k, match, cache):
             and c["data"].get("key")]
     if not pdfs:
         return {"status": "no PDF", "matched": how, "library": lib}
+    garbled = False
     for att in pdfs:
         try:
             ft = zget(f"{lib}/items/{att}/fulltext")
@@ -699,13 +770,16 @@ def fetch_one(k, match, cache):
         content = ft.get("content") or ""
         if not content.strip():
             continue
+        if unreadable(content):
+            garbled = True
+            continue
         (cache / key_file(k)).write_text(wrap(content), encoding="utf-8")
         ip, tp = ft.get("indexedPages"), ft.get("totalPages")
         ic, tc = ft.get("indexedChars"), ft.get("totalChars")
         truncated = bool((ip and tp and ip < tp) or (ic and tc and ic < tc))
         return {"status": "ok", "file": key_file(k), "truncated": truncated,
                 "pages": f"{ip} of {tp}" if tp else "", "matched": how, "library": lib}
-    return {"status": "no full text", "matched": how, "library": lib}
+    return {"status": UNREADABLE if garbled else "no full text", "matched": how, "library": lib}
 
 
 def fetch_dir(keys, folder, cache):
@@ -715,7 +789,11 @@ def fetch_dir(keys, folder, cache):
         if p.resolve().parent != folder.resolve() or not p.is_file():
             status[k] = {"status": "no text file"}
             continue
-        (cache / key_file(k)).write_text(wrap(p.read_text(encoding="utf-8")), encoding="utf-8")
+        text = p.read_text(encoding="utf-8")
+        if unreadable(text):
+            status[k] = {"status": UNREADABLE}
+            continue
+        (cache / key_file(k)).write_text(wrap(text), encoding="utf-8")
         status[k] = {"status": "ok", "file": key_file(k), "truncated": False, "pages": ""}
     return status
 
