@@ -284,8 +284,13 @@ class Unreadable(unittest.TestCase):
 
     def test_partial_cid_markers(self):
         words = repeat(EN, 2000, 300).split()
-        t = " ".join("(cid:%d)" % i if i % 10 == 3 else w for i, w in enumerate(words))
-        self.assertGreater(t.count("(cid:"), 20)
+        # One (cid:N) per letter of every tenth word: about 10% of the glyphs are markers.
+        t = " ".join("".join("(cid:%d)" % (i * 20 + j) for j in range(len(w))) if i % 10 == 3 else w
+                     for i, w in enumerate(words))
+        g = ac.CID.sub("\ufffd", t)
+        share = g.count("\ufffd") / sum(1 for c in g if not c.isspace())
+        self.assertGreater(share, 0.08)
+        self.assertLess(share, 0.12)
         self.check(t, "common words")
 
     def test_short_text(self):
