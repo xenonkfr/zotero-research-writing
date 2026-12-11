@@ -421,16 +421,23 @@ def read_register(root, rel):
     items is a list of {"id", "state", "line"}; an unknown state counts as open."""
     if not rel:
         return "off", [], []
-    path = (root / rel).resolve()
+    if fig_rooted(rel):
+        return "unreadable", [], [f"open_items: {rel} is outside the project"]
     try:
+        path = (root / rel).resolve()
         path.relative_to(root.resolve())
     except ValueError:
         return "unreadable", [], [f"open_items: {rel} is outside the project"]
-    if path.exists() and not path.is_file():
-        return "unreadable", [], [f"open_items: {rel} is not a file"]
-    if not path.is_file():
-        return "missing", [], []
-    text = read_utf8(path)
+    except (OSError, RuntimeError):
+        return "unreadable", [], [f"open_items: {rel} cannot be read"]
+    try:
+        if path.exists() and not path.is_file():
+            return "unreadable", [], [f"open_items: {rel} is not a file"]
+        if not path.is_file():
+            return "missing", [], []
+        text = read_utf8(path)
+    except OSError:
+        return "unreadable", [], [f"open_items: {rel} cannot be read"]
     if text is None:
         return "unreadable", [], [f"{rel}: not valid UTF-8 (save the file as UTF-8)"]
     if text.startswith("\ufeff"):
@@ -527,6 +534,8 @@ def read_codebook(root, rel):
 
     rows is a list of {"name", "defined", "files", "line"}."""
     shown = safe(rel)
+    if fig_rooted(rel):
+        return False, [], [f"codebook: {shown} is outside the project"]
     try:
         path = (root / rel).resolve()
         path.relative_to(root.resolve())

@@ -61,7 +61,7 @@ Record what made the figure in the figures manifest, so the checker can warn whe
 2. Only if a figure was rendered in section 2. Never record a figure whose render failed.
 3. If the manifest does not exist, create it from `${CLAUDE_PLUGIN_ROOT}/templates/figures-manifest.md`, only at a path inside the project root.
 4. If a row for this figure_id exists, show it and ask before replacing it. Do not change any other row.
-5. Write the row with Edit. `output`: the rendered files the tex will include (for a TikZ diagram the tex will `\input`, the `.tex` file). `script`: the code file written in section 2. `inputs`: `data_source` when it names a file and is not the results file, else `-` (a diagram's `n/a: ...` is not a file). `rows`: the results row ids the script reads when `data_source` is the results file, else `-`. `stamp`: empty.
+5. Write the row with Edit. `output`: the rendered files the tex will include (for a TikZ or dot diagram, the compiled `.pdf` or image in `figures/`, not its source; the tex includes it with `\includegraphics`). `script`: the code file written in section 2. `inputs`: `data_source` when it names a file and is not the results file, else `-` (a diagram's `n/a: ...` is not a file). `rows`: the results row ids the script reads when `data_source` is the results file, else `-`. `stamp`: empty.
 6. Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" --json` from the project root, take this entry's `current` from `figures.entries`, and write it into the stamp cell with Edit. Run the checker again: the entry's state must be `current`. Copy only the stamp the checker printed.
 
 ## 5. Insert it
