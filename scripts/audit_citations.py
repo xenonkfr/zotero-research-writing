@@ -74,8 +74,8 @@ NOT_FOUND = "no supporting quote found"
 NO_TEXT = "no source text"
 UNREADABLE = "unreadable text"
 NOT_CHECKED = "not checked"
-NOT_CHECKED_NOTE = ("no usable answer from the agent for this row: rerun /audit-citations for this paper "
-                    "or check it by hand")
+NOT_CHECKED_NOTE = ("no usable answer was recorded for this row: run /audit-citations again or check it "
+                    "by hand")
 
 SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}")
 # natbib and biblatex forms too; the checker's TEX_CITE knows only the classic ones.
@@ -1715,9 +1715,12 @@ def cmd_verify(args, root, cfg):
     if len(unknown) > UNKNOWN_SHOWN:
         print(f"WARN  quotes for {len(unknown) - UNKNOWN_SHOWN} more unknown rows ignored")
     for r in rows:
-        if not parse_reply(data.get(r["id"]))[2]:
+        q, _, ok = parse_reply(data.get(r["id"]))
+        if not ok:
+            what = ("its list of uncovered pieces was ignored" if q
+                    else "no answer could be read from it, so the row is reported as not checked")
             print(f"WARN  reply for row {r['id']} is malformed (want a quote, null or {{\"quote\": ..., \"uncovered\": [...]}}); "
-                  "what could not be read was ignored")
+                  + what)
     for r in rows:
         print(f"{r['id']}\t{r['key']}\t{results[r['id']]['result']}")
     counts = {}

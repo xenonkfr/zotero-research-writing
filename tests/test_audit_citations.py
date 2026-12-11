@@ -952,6 +952,9 @@ class UncoveredReport(Project):
             "r4": ["a list"],
         })
         self.assertIn("WARN  reply for row r4 is malformed", out)
+        self.assertIn("so the row is reported as not checked", out)
+        self.assertNotIn("for this paper", ac.NOT_CHECKED_NOTE)
+        self.assertNotIn("agent", ac.NOT_CHECKED_NOTE)
         self.assertIn('COUNT "no supporting quote found"=0 "not checked"=2 "no source text"=1 "quote found"=2 uncovered_rows=0', out)
         self.assertIn('COUNT "no supporting quote found"=0 "not checked"=2 "no source text"=1 "quote found"=2 bib_problems=2', rep)
         text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
@@ -959,8 +962,8 @@ class UncoveredReport(Project):
                          ["Bib entry problems (2)", "No supporting quote found (0)", "Not checked (2)",
                           "No source text (1)", "Quote found (2)", "Index in paper order (5)"])
         section = text.split("\n## Not checked (2)")[1].split("\n## ")[0]
-        line = ("Result: not checked; no usable answer from the agent for this row: rerun /audit-citations "
-                "for this paper or check it by hand.")
+        line = ("Result: not checked; no usable answer was recorded for this row: run /audit-citations again "
+                "or check it by hand.")
         self.assertEqual(section.count(line), 2)
         self.assertIn("### r4 ", section)
         self.assertIn("### r5 ", section)
