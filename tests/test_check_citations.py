@@ -639,6 +639,11 @@ class OpenItems(Tmp):
         code, out = self.oi("% TODO method [OI-1]: y\n", reg("OI-1 | a | open | r | "), open_items="../oi.md")
         self.assertEqual((code, self.warns(out)), (0, ["WARN  open_items: ../oi.md is outside the project"]))
 
+    def test_register_rooted_path_is_warn_before_any_lookup(self):
+        for rel in ("//server/share/oi.md", "C:/oi.md", "/oi.md"):
+            code, out = self.oi("% TODO method [OI-1]: y\n", reg("OI-1 | a | open | r | "), open_items=rel)
+            self.assertEqual((code, self.warns(out)), (0, [f"WARN  open_items: {rel} is outside the project"]))
+
     def test_missing_register(self):
         code, out = self.oi("% TODO method [OI-1]: y\n")
         self.assertEqual((code, self.warns(out)), (0, ["WARN  open_items: open-items.md not found"]))
@@ -796,6 +801,17 @@ class Codebook(Tmp):
             "docs": [], "bibs": ["refs.bib"], "codebook": "../outside.md", "sources": {"data": ["data"]}}), encoding="utf-8")
         code, out, err = run(NEW, "--root", str(root))
         self.assertEqual([l for l in lines(out) if "codebook:" in l], ["WARN  codebook: ../outside.md is outside the project"])
+
+    def test_codebook_rooted_path_is_outside(self):
+        (self.tmp / "codebook.md").write_text(book(("k", "m")), encoding="utf-8")
+        (self.tmp / "refs.bib").write_text(BIB, encoding="utf-8")
+        (self.tmp / "data").mkdir()
+        (self.tmp / "data" / "a.csv").write_text("k\n", encoding="utf-8")
+        rel = (self.tmp / "codebook.md").as_posix()
+        (self.tmp / "research.config.json").write_text(json.dumps({
+            "docs": [], "bibs": ["refs.bib"], "codebook": rel, "sources": {"data": ["data"]}}), encoding="utf-8")
+        code, out, err = run(NEW, "--root", str(self.tmp))
+        self.assertEqual([l for l in lines(out) if "codebook:" in l], [f"WARN  codebook: {rel} is outside the project"])
 
     def test_codebook_is_a_folder(self):
         code, cb = self.check({"data/a.csv": "k\n", "docs/x.md": "x"}, None, codebook="docs")
