@@ -327,6 +327,8 @@ def read_register(root, rel):
         path.relative_to(root.resolve())
     except ValueError:
         return "unreadable", [], [f"open_items: {rel} is outside the project"]
+    if path.exists() and not path.is_file():
+        return "unreadable", [], [f"open_items: {rel} is not a file"]
     if not path.is_file():
         return "missing", [], []
     text = read_utf8(path)
@@ -342,7 +344,7 @@ def read_register(root, rel):
         cells = re.split(r"(?<!\\)\|", line)[1:]
         if cells and not cells[-1].strip():
             cells.pop()
-        cells = [c.strip() for c in cells]
+        cells = [c.replace("`", "").replace("*", "").strip() for c in cells]
         head = [c.lower() for c in cells]
         if head and head[0] == "id" and "state" in head:
             col = head.index("state")
@@ -391,6 +393,8 @@ def open_items_report(rel, status, items, markers):
             for m in markers:
                 ids = " ".join(f"[{oid}]" for oid in m["ids"]) or "(no id)"
                 lines.append(f"       {m['file']}:{m['line']}: {m['kind']} {ids}")
+    if status == "off":
+        return warns, lines, None
     data = {"register": rel if status == "ok" else None, "items": items if status == "ok" else [], "markers": markers}
     return warns, lines, data
 

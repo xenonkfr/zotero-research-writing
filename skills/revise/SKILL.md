@@ -53,15 +53,19 @@ Rules:
 8. If `paper.anonymous` is true, add nothing that identifies the authors.
 9. Keep LaTeX valid. Close every environment you open. Keep figures before the Conclusion.
 
-Keep the register as the format file says. For each `not_addressed` row that needs work the project has not done:
+Keep the register as the format file says. For every plan row whose `OI` cell names an id:
 
-- If the point matches an id, add `reviews/<file> <point id>` to that row's `Raised in` cell and add no row. If the row is closed, reopen it.
+- Add `reviews/<file> <point id>` to that row's `Raised in` cell. If the item is closed and this run does not settle it, reopen it.
+- An item an edit in this run settles is set to `closed` with today's date, and its markers are removed.
+
+For each `not_addressed` row that needs work the project has not done:
+
+- If the point matches an id, it is handled above; add no row.
 - If it is new, add a row with the next id (highest number plus one), in the register's existing format. State what would settle it in `Needs`.
 - A marker this run writes carries the id (`% TODO method [OI-n]: ...`). Add the id to a marker already in the tex for a linked item.
-- An item an edit settles is set to `closed` with today's date, and its markers are removed.
 - Add a row to `decisions.md` only for a decision the user makes about an item, and name the id in it.
 
-If there is no register, create it from `${CLAUDE_PLUGIN_ROOT}/templates/open-items.md` when the first item is logged. The register was checked in step 1; never edit or rewrite one the check called unreadable. Write the register only at a path inside the project root; if `open_items` points outside it, report that and stop.
+If `open_items` in `research.config.json` is `""` or `false`, the register is off: do not read, create or write it, and write markers without an id. Otherwise, if there is no register, create it from `${CLAUDE_PLUGIN_ROOT}/templates/open-items.md` when the first item is logged. The register was checked in step 1; never edit or rewrite one the check called unreadable. Write the register only at a path inside the project root; if `open_items` points outside it, report that and stop.
 
 ## 4. Write the worklog
 
