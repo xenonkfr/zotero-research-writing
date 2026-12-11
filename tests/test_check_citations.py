@@ -1011,12 +1011,13 @@ class Codebook(Tmp):
 
     # AC7
     def test_symlinks_out_are_not_read(self):
-        (self.tmp / "out").mkdir()
-        (self.tmp / "out" / "o.csv").write_text("leaked\n", encoding="utf-8")
+        out = Path(tempfile.mkdtemp())  # outside the project root
+        self.addCleanup(shutil.rmtree, out, True)
+        (out / "o.csv").write_text("leaked\n", encoding="utf-8")
         (self.tmp / "data").mkdir()
         try:
-            os.symlink(self.tmp / "out" / "o.csv", self.tmp / "data" / "link.csv")
-            os.symlink(self.tmp / "out", self.tmp / "data" / "linkdir", target_is_directory=True)
+            os.symlink(out / "o.csv", self.tmp / "data" / "link.csv")
+            os.symlink(out, self.tmp / "data" / "linkdir", target_is_directory=True)
         except (OSError, NotImplementedError):
             self.skipTest("cannot create symlinks here")
         code, cb = self.check({"data/a.csv": "k\n"}, book())
