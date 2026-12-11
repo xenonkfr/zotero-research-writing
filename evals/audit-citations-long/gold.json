@@ -1,0 +1,8 @@
+{
+  "_note": "r1 is backed only by a paraphrase after line 2,500; r2 is not backed; r3 is backed in the first 100 lines.",
+  "r1": {"key": "omega2023", "expect": "quote found"},
+  "r2": {"key": "omega2023", "expect": "no supporting quote found"},
+  "r3": {"key": "omega2023", "expect": "quote found"},
+  "r1_sentence_words": ["lattice", "scheduling", "cuts", "idle", "shared", "clusters"],
+  "r2_claim_words": ["energy", "consumption", "forty", "percent", "lowers"]
+}
