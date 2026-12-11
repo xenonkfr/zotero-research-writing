@@ -39,7 +39,9 @@ class AuditorPrompt(unittest.TestCase):
     def test_reading_rules(self):
         for phrase in ("400 lines", "3,200 lines", "offset", "limit", "Grep with line numbers", "100 lines",
                        "numbered lines", '"unread": true', "do not stop reading because Grep found a passage",
-                       "never add it, even if you used Grep"):
+                       "never add it, even if you used Grep",
+                       "Quote only words you were shown as the file's own numbered lines",
+                       "Return `null` for a row when you read the whole file as numbered lines"):
             self.assertIn(phrase, self.body)
         low = self.body.lower()
         for bad in ("hook", "router", "mod "):
