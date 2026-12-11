@@ -123,6 +123,7 @@ import itertools
 import json
 import os
 import posixpath
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 import sys
 import unicodedata
@@ -742,8 +743,18 @@ def fig_list(cell):
     return [i for i in items if i and i != "-"]
 
 
+def fig_rooted(rel):
+    """True for an absolute path, a drive or UNC root, or one starting with a slash.
+
+    Checked before any filesystem call, so a UNC cell never makes the checker touch a network share."""
+    p = rel.replace("`", "").strip().replace("\\", "/")
+    return p.startswith("/") or PureWindowsPath(p).anchor != "" or PurePosixPath(p).is_absolute()
+
+
 def fig_inside(root, rel):
     """(resolved path, problem): problem is "outside", "unreadable" or None."""
+    if fig_rooted(rel):
+        return None, "outside"
     try:
         path = (root / rel).resolve()
         path.relative_to(root.resolve())
@@ -764,7 +775,7 @@ def read_manifest(root, rel):
     shown = safe(rel)
     path, problem = fig_inside(root, rel)
     try:
-        exists = problem == "unreadable" or (path or (root / rel)).exists()
+        exists = problem == "unreadable" or (fig_rooted(rel) or (path or (root / rel)).exists())
     except (OSError, ValueError):
         exists = False
     if not exists:

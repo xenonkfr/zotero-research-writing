@@ -1256,6 +1256,15 @@ class Figures(Tmp):
         self.assertTrue(w[2].endswith("input data is a folder; name the files"), w[2])
         self.assertFalse(any("not stamped" in l or "changed" in l for l in w))
 
+    def test_unc_and_rooted_cells_are_rejected_before_any_filesystem_call(self):
+        import check_citations as cc
+        for cell in ["//host/share/x.py", "\\\\host\\share\\x.py", "/etc/passwd", "C:/x.py", "C:x.py"]:
+            self.assertTrue(cc.fig_rooted(cell), cell)
+            self.assertEqual(cc.fig_inside(self.tmp, cc.fig_path(cell)), (None, "outside"), cell)
+        self.assertFalse(cc.fig_rooted("figures/f.py"))
+        w = self.warns_for(MHEAD + self.row(script="//host/share/x.py", inputs="\\\\host\\share\\d.csv", rows="-"))
+        self.assertEqual(sum("is outside the project; not read" in l for l in w), 2, w)
+
     def test_empty_output_and_duplicate_id(self):
         w = self.warns_for(MHEAD + self.row(output="") + self.row(fid="g", output="figures/g.pdf") +
                            self.row(fid="g"), tex="")
