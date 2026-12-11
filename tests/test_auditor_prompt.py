@@ -49,6 +49,8 @@ class AuditorPrompt(unittest.TestCase):
         self.assertIn('"unread": true', skill)
         self.assertIn("not read: check by hand", skill)
         self.assertIn("use `null` for its rows", skill)
+        self.assertIn("remove that key before saving", skill)
+        self.assertIn("were not checked", skill)
 
 
 class LongEval(unittest.TestCase):
