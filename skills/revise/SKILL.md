@@ -58,7 +58,7 @@ Keep the register as the format file says. For every plan row whose `OI` cell is
 - Add `reviews/<file> <point id>` to that row's `Raised in` cell. If the item is closed and this run does not settle it, reopen it.
 - An item an edit in this run settles is set to `closed` with today's date, and its markers are removed.
 
-For each `not_addressed` row that needs work the project has not done and whose `OI` cell is `new` or `new (near OI-n)`:
+For each row whose `OI` cell is `new` or `new (near OI-n)` and that is either a `not_addressed` row that needs work the project has not done, or an edit that leaves a `% TODO method` or `% TODO results` marker (not `% TODO cite`, which is not an item):
 
 - Add a row with the next id (highest number plus one), in the register's existing format. State what would settle it in `Needs`.
 
