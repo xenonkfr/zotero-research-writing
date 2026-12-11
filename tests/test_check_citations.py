@@ -807,11 +807,11 @@ class Codebook(Tmp):
         (self.tmp / "refs.bib").write_text(BIB, encoding="utf-8")
         (self.tmp / "data").mkdir()
         (self.tmp / "data" / "a.csv").write_text("k\n", encoding="utf-8")
-        rel = (self.tmp / "codebook.md").as_posix()
-        (self.tmp / "research.config.json").write_text(json.dumps({
-            "docs": [], "bibs": ["refs.bib"], "codebook": rel, "sources": {"data": ["data"]}}), encoding="utf-8")
-        code, out, err = run(NEW, "--root", str(self.tmp))
-        self.assertEqual([l for l in lines(out) if "codebook:" in l], [f"WARN  codebook: {rel} is outside the project"])
+        for rel in ("//server/share/codebook.md", "C:/codebook.md", "/codebook.md"):
+            (self.tmp / "research.config.json").write_text(json.dumps({
+                "docs": [], "bibs": ["refs.bib"], "codebook": rel, "sources": {"data": ["data"]}}), encoding="utf-8")
+            code, out, err = run(NEW, "--root", str(self.tmp))
+            self.assertEqual([l for l in lines(out) if "codebook:" in l], [f"WARN  codebook: {rel} is outside the project"])
 
     def test_codebook_is_a_folder(self):
         code, cb = self.check({"data/a.csv": "k\n", "docs/x.md": "x"}, None, codebook="docs")
