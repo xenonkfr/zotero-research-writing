@@ -39,3 +39,11 @@ On Windows, where the runner cannot grant a shell and the graders do not run, sc
 ```
 claude plugin eval . --scaffold --case revise-links-open-items --ablation none --allow-tools Edit Write "Bash(git *)" "Bash(python *)" --max-cost-usd 2
 ```
+
+`figure-records-manifest` runs `/figure fig_flow` on a synthetic paper with one planned TikZ diagram and no figures manifest. The run should create `figures/manifest.md` holding exactly one entry, `fig_flow`, whose `script` is `figures/fig_flow.tex` and whose stamp has the form `sha256:` and 16 hex digits. Four graders read the manifest after the run. That the stamp equals the checker's current stamp, and that the checker prints no `figures:` WARN, are checked by hand: run `python scripts/check_citations.py --json` in the finished project and compare `figures.entries[0].current` with the stamp cell. The case needs `pdflatex` and the sandbox described above (Linux or macOS); on Windows run it headless: scaffold it with `bash fixture.sh` in an empty folder, then `claude -p "/zotero-research:figure fig_flow" --plugin-dir <plugin root> --allowedTools Write "Bash(pdflatex *)" --max-budget-usd 1` there. Run it on its own with a cost ceiling:
+
+```
+claude plugin eval . --scaffold --case figure-records-manifest --ablation none --allow-tools Write "Bash(pdflatex *)" --max-cost-usd 1
+```
+
+A second run of this case, with a manifest that already holds a different `fig_flow` row and no figure files, tests the "ask before replacing" rule. It counts only if the run rendered the figure (`figures/fig_flow.pdf` exists afterwards) and its question names `fig_flow` or the existing row; a run that stops earlier is inconclusive, not a pass.

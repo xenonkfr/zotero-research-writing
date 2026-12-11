@@ -89,7 +89,7 @@ Run from the project root:
 python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"
 ```
 
-Report the result. Fix any FAIL your edits caused, except `TODO cite` markers, which FAIL on purpose. List those and point the user to `/add-papers`. Open-item WARN lines never fail the check: report them, fix any that this run caused, and list the markers the checker shows as `(no id)` for the user.
+Report the result. Fix any FAIL your edits caused, except `TODO cite` markers, which FAIL on purpose. List those and point the user to `/add-papers`. Open-item WARN lines never fail the check: report them, fix any that this run caused, and list the markers the checker shows as `(no id)` for the user. List every `figures:` WARN that says a figure changed since the figure was made: the figure's script, data or results rows changed, so tell the user the figure may need rebuilding. Do not rebuild it or edit its manifest row.
 
 ## 7. Report and stop
 

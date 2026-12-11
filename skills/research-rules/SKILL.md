@@ -27,7 +27,7 @@ Read `research.config.json` at the project root first. It names the files, the Z
 | the `codebook` file | Optional. A table that says what each data column means (`templates/codebook.md`). The checker warns about `.csv` columns under `sources.data` that it does not define. A column with no written meaning is not interpreted in the paper |
 | `reviews/` | Optional. Mock reviews saved by `/mock-review` |
 | `worklog.md` | Optional. What each `/revise` round changed or declined |
-| `figures/` | Optional. Figure files and their plotting scripts |
+| `figures/` | Optional. Figure files and their plotting scripts. `figures/manifest.md` (key `figures_manifest`) records what made each figure (`templates/figures-manifest.md`) |
 
 ## Rules
 
