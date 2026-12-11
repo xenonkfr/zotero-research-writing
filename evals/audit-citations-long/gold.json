@@ -3,6 +3,6 @@
   "r1": {"key": "omega2023", "expect": "quote found"},
   "r2": {"key": "omega2023", "expect": "no supporting quote found"},
   "r3": {"key": "omega2023", "expect": "quote found"},
-  "r1_sentence_words": ["lattice", "scheduling", "cuts", "idle", "shared", "clusters"],
+  "r1_sentence_words": ["lattice", "scheduling", "cuts", "idle", "shared", "clusters", "time"],
   "r2_claim_words": ["energy", "consumption", "forty", "percent", "lowers"]
 }

@@ -38,7 +38,8 @@ class AuditorPrompt(unittest.TestCase):
 
     def test_reading_rules(self):
         for phrase in ("400 lines", "3,200 lines", "offset", "limit", "Grep with line numbers", "100 lines",
-                       "numbered lines", '"unread": true'):
+                       "numbered lines", '"unread": true', "do not stop reading because Grep found a passage",
+                       "never add it, even if you used Grep"):
             self.assertIn(phrase, self.body)
         low = self.body.lower()
         for bad in ("hook", "router", "mod "):
@@ -80,13 +81,13 @@ class LongEval(unittest.TestCase):
         self.assertGreaterEqual(len(lines), 3000)
         self.assertLessEqual(len(lines), 3200)
         self.assertGreater(len(text.encode("utf-8")), 262144)
-        p1 = [i for i, l in enumerate(lines, 1) if "reduces the time that workers spend waiting" in l]
+        p1 = [i for i, l in enumerate(lines, 1) if "grid-ordered placement method" in l]
         self.assertEqual(len(p1), 1)
         self.assertGreater(p1[0], 2500)
         p3 = [i for i, l in enumerate(lines, 1) if "greedy heuristic" in l]
         self.assertEqual(len(p3), 1)
         self.assertLess(p3[0], 100)
-        pw, sw = words(lines[p1[0] - 1]), words(s1)
+        pw, sw = words(" ".join(lines[p1[0] - 1:p1[0] + 5])), words(s1)
         runs = {tuple(sw[i:i + 3]) for i in range(len(sw) - 2)}
         self.assertFalse(any(tuple(pw[i:i + 3]) in runs for i in range(len(pw) - 2)))
         self.assertFalse(set(pw) & set(self.gold["r1_sentence_words"]))
