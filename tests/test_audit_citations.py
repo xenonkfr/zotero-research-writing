@@ -740,6 +740,23 @@ class MoreQuotes(unittest.TestCase):
         r = self.check({"status": "unreadable text"}, {"r1": None})
         self.assertEqual(r, "no source text (unreadable text)")
 
+
+    def test_absent_row_is_not_checked(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "f.txt").write_text("alpha beta gamma delta epsilon zeta eta theta", encoding="utf-8")
+        res = ac.check_quotes(self.ROWS, {"k": {"file": "f.txt", "status": "ok"}}, {}, tmp)["r1"]
+        self.assertEqual(res, {"quote": None, "note": ac.NOT_CHECKED_NOTE, "result": ac.NOT_CHECKED})
+
+    def test_non_ok_status_beats_not_checked(self):
+        r = self.check({"status": "no PDF"}, {})
+        self.assertEqual(r, "no source text (no PDF)")
+
+    def test_truncated_absent_is_not_checked(self):
+        trunc = {"status": "ok", "truncated": True, "pages": "100 of 140"}
+        self.assertEqual(self.check(trunc, {}), ac.NOT_CHECKED)
+        self.assertTrue(self.check(trunc, {"r1": None}).startswith("no source text (truncated"))
+
     def test_too_many_pieces(self):
         q = "alpha beta gamma ... delta epsilon zeta ... eta theta alpha ... beta gamma delta"
         self.assertFalse(ac.quote_in(q, ac.normalise("alpha beta gamma delta epsilon zeta eta theta alpha beta gamma delta")))
@@ -781,6 +798,7 @@ class Uncovered(unittest.TestCase):
     def test_string_null_and_object_forms(self):
         self.assertEqual(self.check(self.QUOTE)["result"], ac.FOUND)
         self.assertEqual(self.check(None)["result"], ac.NOT_FOUND)
+        self.assertEqual(self.check("")["result"], ac.NOT_FOUND)
         r = self.check({"quote": self.QUOTE, "uncovered": ["cut cost by 50% on"]})
         self.assertEqual(r["result"], ac.FOUND)
         self.assertEqual(r["uncovered"], ["cut cost by 50% on"])
@@ -828,12 +846,12 @@ class Uncovered(unittest.TestCase):
         self.assertNotIn("uncovered", r)
 
     def test_malformed_objects(self):
-        self.assertEqual(self.check({"uncovered": ["cut cost by 50%"]})["result"], ac.NOT_FOUND)
-        self.assertEqual(self.check({"quote": 5})["result"], ac.NOT_FOUND)
+        self.assertEqual(self.check({"uncovered": ["cut cost by 50%"]})["result"], ac.NOT_CHECKED)
+        self.assertEqual(self.check({"quote": 5})["result"], ac.NOT_CHECKED)
         r = self.check({"quote": self.QUOTE, "uncovered": "cut cost by 50%"})
         self.assertEqual(r["result"], ac.FOUND)
         self.assertNotIn("uncovered", r)
-        self.assertEqual(self.check(["a list"])["result"], ac.NOT_FOUND)
+        self.assertEqual(self.check(["a list"])["result"], ac.NOT_CHECKED)
         self.assertFalse(ac.parse_reply(["a list"])[2])
         self.assertTrue(ac.parse_reply({"quote": None})[2])
         self.assertFalse(ac.parse_reply({"quote": "q", "uncovered": "one string"})[2])
@@ -907,6 +925,48 @@ class UncoveredReport(Project):
         out, _ = self.pipeline(quotes)
         self.assertIn("uncovered_rows=1", out)
         self.assertIn("WARN  reply for row r2 is malformed", out)
+
+    def test_list_item_without_quote_is_not_checked(self):
+        out, _ = self.pipeline([{"row": "r1"}, {"row": "r2", "quote": None}])
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        self.assertEqual(v["r1"]["result"], ac.NOT_CHECKED)
+        self.assertEqual(v["r2"]["result"], ac.NOT_FOUND)
+
+    def test_missing_verify_row_is_not_checked(self):
+        self.pipeline({"r1": self.QUOTES["r1"]["quote"], "r3": None})
+        vp = self.tmp / "audits" / ".cache" / "verify.json"
+        v = json.loads(vp.read_text(encoding="utf-8"))
+        del v["r3"]
+        vp.write_text(json.dumps(v), encoding="utf-8")
+        code, rep = run(self.tmp, "report", "--date", "2026-01-03")
+        self.assertEqual(code, 0, rep)
+        text = (self.tmp / "audits" / "2026-01-03.md").read_text(encoding="utf-8")
+        self.assertIn("| r3 | sections/related.tex:", text)
+        not_checked = text.split("## Not checked")[1].split("\n## ")[0]
+        self.assertIn("### r3 ", not_checked)
+
+    def test_unusable_rows_reported_as_not_checked(self):
+        out, rep = self.pipeline({
+            "r1": "sparse gating halves the routing cost of large models",
+            "r2": "Dense attention remains the default choice in prior systems",
+            "r4": ["a list"],
+        })
+        self.assertIn("WARN  reply for row r4 is malformed", out)
+        self.assertIn('COUNT "no supporting quote found"=0 "not checked"=2 "no source text"=1 "quote found"=2 uncovered_rows=0', out)
+        self.assertIn('COUNT "no supporting quote found"=0 "not checked"=2 "no source text"=1 "quote found"=2 bib_problems=2', rep)
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^## (.+)$", text, re.M),
+                         ["Bib entry problems (2)", "No supporting quote found (0)", "Not checked (2)",
+                          "No source text (1)", "Quote found (2)", "Index in paper order (5)"])
+        section = text.split("\n## Not checked (2)")[1].split("\n## ")[0]
+        line = ("Result: not checked; no usable answer from the agent for this row: rerun /audit-citations "
+                "for this paper or check it by hand.")
+        self.assertEqual(section.count(line), 2)
+        self.assertIn("### r4 ", section)
+        self.assertIn("### r5 ", section)
+        self.assertNotIn("Offered quote", section)
+        self.assertIn("### r3 ", text.split("\n## No source text (1)")[1].split("\n## ")[0])
+        self.assertIn("| r5 | sections/related.tex:7 | epsilon2018 | not checked |", text)
 
     def test_old_verify_json_reports_as_before(self):
         self.pipeline({"r1": self.QUOTES["r1"]["quote"]})

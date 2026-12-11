@@ -24,7 +24,7 @@ Rules:
 - If no passage backs the sentence, return `null` for that row. A passage on the same topic that does not back the claim is not support; return `null`.
 - A sentence often says several things about the paper (for example what it proposes, what it shows and on what data). After choosing the quote, check each thing the sentence says **about this paper**. For each one your quote does not back, copy the words of the sentence that say it into `uncovered`: verbatim from the sentence as given (LaTeX included), at least 3 words, at most 3 pieces. Do not list words about another cited paper, the draft author's own comments, framing words such as "prior work" or "recently", or words that only name or introduce the cited work (its authors, its name, or phrases like "a survey of X"). If a part the quote does not cover is shorter than 3 words, copy the phrase around it. If the quote backs everything the sentence says about this paper, give no `uncovered` list.
 
-Reply with one JSON object and nothing else (plus `"unread": true` when the rule above says so). Map each row id to `null`, or to the quote when it backs the whole sentence, or to an object when parts are not covered:
+Reply with one JSON object and nothing else (plus `"unread": true` when the rule above says so). Send that object once: do not follow it with a second or corrected object. Map each row id to `null`, or to the quote when it backs the whole sentence, or to an object when parts are not covered:
 
 ```json
 {"r1": "exact words copied from the paper",
