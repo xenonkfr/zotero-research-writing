@@ -527,6 +527,16 @@ class OpenItems(Tmp):
         self.assertEqual(code, 1)
         self.assertIn('FAIL  research.config.json: "open_items" must be a string', out)
 
+    def test_review_060_fixes(self):
+        tex = "% TODO method [OI-2]: x\n"
+        code, out = self.oi(tex, REG + "| OI-2 | b | `closed` | r | 2026-01-01 |\n")
+        self.assertIn("WARN  main.tex:1: TODO marker names OI-2, which is closed in open-items.md", self.warns(out))
+        self.project({"main.tex": tex, "notes/x": ""}, {"tex": ["main.tex"], "open_items": "notes"})
+        self.assertIn("WARN  open_items: notes is not a file", self.warns(self.go()[1]))
+        self.project({"main.tex": tex}, {"tex": ["main.tex"], "open_items": False})
+        data = json.loads(run(NEW, "--root", str(self.tmp), "--json")[1].decode("utf-8"))
+        self.assertIsNone(data["open_items"])
+
     def test_marker_forms(self):
         tex = ("% TODO method [OI-3]: x\n"
                "Text. % TODO results: x [OI-12]\n"
