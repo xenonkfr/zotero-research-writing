@@ -14,7 +14,7 @@ New here? The [end-to-end guide](docs/GUIDE.md) walks through setup, tying a pro
 | Component | Type | What it does |
 | --- | --- | --- |
 | `research-rules` | Skill (auto) | Citation format, legend, source rules, Zotero storage rules |
-| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `open-items.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template and `results.md`. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
+| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `open-items.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template and `results.md`. Naming a data folder adds an empty data codebook. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
 | `/research-init bind [collection]` | Skill (command) | Checks which Zotero collection the project is tied to, or ties it to another one |
 | `/find-gap <topic or file>` | Skill (command) | Gap and prior-work check → one new file, `checks/YYYY-MM-DD-<topic>.md`. Changes nothing else |
 | `/add-papers <ids, DOIs, URLs, query>` | Skill (command) | Metadata → bib entry → log row → Zotero, metadata only |
@@ -22,7 +22,7 @@ New here? The [end-to-end guide](docs/GUIDE.md) walks through setup, tying a pro
 | `/check-citations [--fix]` | Skill (command) | Runs `scripts/check_citations.py` on the Markdown docs and the `.tex` files, and fixes FAIL lines |
 | `/outline [focus]` | Skill (command) | Writes the "Paper outline" in the plan: section plan, plotting plan, citation needs. No LaTeX |
 | `/draft-section <section>` | Skill (command) | Writes one section of the LaTeX, citing only bib keys and using numbers only from the results file |
-| `/figure <figure_id>` | Skill (command) | Makes one figure from the outline's plotting plan, as code in the repo plus rendered output |
+| `/figure <figure_id>` | Skill (command) | Makes one figure from the outline's plotting plan, as code in the repo plus rendered output, and records its script, data and results rows in `figures/manifest.md` |
 | `/mock-review [focus]` | Skill (command) | Writes a critical mock review of the paper to `reviews/YYYY-MM-DD.md`. It cannot edit the paper |
 | `/audit-citations [--section <name>] [--online]` | Skill (command) | Audits the cites in one section (Related Work by default): bib entries with missing fields or no row in the bib verification log (with `--online`, also entries that differ from their Crossref or arXiv record, and DOIs Crossref does not hold), and for each cited sentence a quote from the cited PDF that a script checks; lists sentences without a cite (not audited). Writes `audits/YYYY-MM-DD.md`. Changes no paper, bib or Zotero item |
 | `citation-auditor` | Agent | Used by `/audit-citations`: reads one cached paper text and proposes a quote per cited sentence, and may name the parts of the sentence that quote does not cover. Reads the text in 400-line slices (Grep only for text past 3,200 lines) and quotes only lines shown raw; marks its reply when it could not read part of the text. Read and Grep only; no shell, write, web or Zotero tools. Its prompt tells it to read only the file it is given; the tool list does not enforce that |
@@ -112,7 +112,7 @@ Example for a paper project:
 }
 ```
 
-Without `tex`, `strict`, `results`, `sources` and `codebook`, and with no rows in `open-items.md`, the checker prints the same output as v0.1.0, except for the bug fixes listed in the [changelog](CHANGELOG.md). `--json` prints the result as one JSON object. Exit codes: 0 PASS, 1 FAIL, 2 bad command line.
+Without `tex`, `strict`, `results`, `sources` and `codebook`, with no rows in `open-items.md`, no `% TODO method` or `% TODO results` markers, and no figures manifest (`figures/manifest.md` by default), the checker prints the same output as v0.1.0, except for the bug fixes listed in the [changelog](CHANGELOG.md). `--json` prints the result as one JSON object. Exit codes: 0 PASS, 1 FAIL, 2 bad command line.
 
 ## Writing a paper
 
