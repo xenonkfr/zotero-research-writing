@@ -6,8 +6,13 @@ that holds research.config.json. Exit code 1 if any FAIL (2 for a bad
 command line, including an unknown option). --json prints one JSON object
 instead of the text report. Stdlib only.
 The checker reads only the files listed in the config (docs, bibs, tex) and
-the files those tex files \\input or \\include; checks/ is never read unless
-someone lists it.
+the files those tex files \\input or \\include, plus the open-items register
+(open_items) and, when "codebook" is set, the codebook and the first line of each
+.csv under sources.data; checks/ is never read unless someone lists it.
+With a figures manifest (figures_manifest, default figures/manifest.md, read only
+when the file exists) it also reads that manifest, the bytes of the scripts and data
+files the manifest names (hashed, never parsed or run) and the listed rows of the
+results file; see "Figures" below.
 
 Citation format:  [Name](url) [@key, location]
 
@@ -20,7 +25,16 @@ research.config.json keys used here:
   tex                   (opt-in) .tex files to check, relative to the root, e.g. ["main.tex"]
   strict                (opt-in) true: a citation with no location is a FAIL, not backlog
   results, sources      (opt-in) paths the paper draws on; a path that is set but
-                        missing is a WARN. Their contents are not read.
+                        missing is a WARN. Their contents are not read, except that
+                        with "codebook" set the first line of each .csv under
+                        sources.data is, and that the manifest's named files and
+                        listed results rows are hashed (see "Figures").
+  codebook              (opt-in) path of the data codebook; "" or false (the default)
+                        turns the codebook reading and report off
+  open_items            path of the open-items register (default "open-items.md");
+                        "" or false turns the open-items reading and report off
+  figures_manifest      path of the figures manifest (default "figures/manifest.md");
+                        "" or false turns the figures check off
 Other keys (plan, paper, zotero, ...) are ignored.
 
 A line with ✓ in a verified_claim_docs file needs a [@key], a non-citation link,
@@ -43,13 +57,76 @@ Tex rules (only when "tex" is non-empty):
   - Limits: the scan is line-based, so a "%" inside \\url{...} or verbatim starts a
     comment, and cites inside \\iffalse or comment environments still count. Other
     commands (\\citealp, \\parencite, \\textcite, ...) are not checked.
+
+Open items (never a FAIL; the exit code does not change because of them):
+  - "% TODO method [OI-3]: ..." and "% TODO results [OI-3]: ..." markers name an
+    item of the register by id. Any "% TODO <kind>" comment with an id is listed,
+    and so is every method or results marker without one. Ids may stand anywhere
+    in the comment, several per comment; case and spaces do not matter and OI-03
+    is read as OI-3. "% TODO cite" is still a FAIL, with or without an id.
+  - The register is a Markdown table with ID and State columns. States: open,
+    needs-author, needs-run, needs-decision, closed. A marker naming an id that
+    is not in the register, or is closed there, is a WARN, as are a duplicate id,
+    an unknown state, a register with no such table, one that is not valid UTF-8
+    and a path outside the project. A missing register is a WARN only when a
+    marker carries an id. With no register and no id nothing is printed.
+  - It cannot tell whether an id was reused after its row was deleted.
+
+Codebook (only when "codebook" is set; never a FAIL, the exit code does not change):
+  - The codebook is a Markdown table whose header row holds Column and Meaning
+    (Unit, File and Source are optional). The first such table is used; it ends at
+    the first line that does not start with "|". A Meaning that is empty, "?" or
+    starts with TODO counts as undefined. A File cell limits a row to those CSVs.
+  - Only the first line of each .csv named in sources.data, or found under a
+    sources.data folder, is read; data rows never are. At most 50 CSVs and 5000
+    folder entries are looked at, and symlinks that leave the project are skipped.
+  - One WARN per CSV lists its header columns the codebook does not define (at most
+    20 names, each cut at 60 characters, control characters shown as "?"). Other
+    WARNs: a codebook that is missing, outside the project, not a file, not UTF-8 or
+    without a table; a duplicate codebook row; a CSV that is empty, not UTF-8, has a
+    duplicate column or a header over 64 KiB; a sources.data path outside the project;
+    either cap reached. Parquet, Excel, JSON and TSV files are not read.
+
+Figures (only when the manifest file exists; a missing manifest is silent; never a
+FAIL, the exit code does not change; a malformed "figures_manifest" value is a FAIL):
+  - The manifest is a Markdown table whose header holds figure_id, output, script and
+    stamp (inputs and rows are optional). Cells are comma-separated lists; "-" or empty
+    means none; paths are relative to the project root. A script starting with
+    "external:" marks a figure made elsewhere; it needs no stamp and is listed as INFO.
+    For a figure that enters the tex by \\input (a TikZ snippet), output is its .tex file.
+  - The stamp is "sha256:" and 16 hex digits over the script and every input (bytes,
+    CRLF read as LF, sorted by path) and the listed rows of the results file (cells,
+    sorted by id). Line endings, cell padding, the order of items and unlisted results
+    rows do not change it. The checker prints the current stamp and never writes it.
+    Files are opened only to hash them; nothing is parsed, imported or run. Every path
+    must lie inside the project; a folder is not hashed; a file over 64 MiB is not
+    stamped; after 256 MiB hashed in one run, later entries are not stamped; at most
+    200 entries are checked.
+  - WARNs start with "figures:": an unusable manifest (outside the project, not a
+    file, not UTF-8, no table); a duplicate figure_id; no output; a script, input or
+    results row that is missing, outside the project or a folder; rows listed with no
+    usable results file; an entry not stamped yet (the WARN shows the current stamp);
+    an entry whose files or rows changed since the stamp; and each figure in the tex
+    that no entry lists as an output.
+  - Figures in the tex: each \\includegraphics target (taken relative to the project
+    root, to the main tex file's folder and to the including file's folder; a target
+    with no extension matches an output without its extension), and each \\input or \\include whose file lies in the
+    manifest's folder or below (never when the manifest is in the project root).
+    Targets built from a macro are skipped; \\graphicspath is not applied; figures
+    inside \\iffalse still count.
 """
 import argparse
 import bisect
+import csv
+import hashlib
+import itertools
 import json
 import os
+import posixpath
+from pathlib import PurePosixPath, PureWindowsPath
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -68,7 +145,21 @@ BRACE = re.compile(r"(?<!\\)(?:\\\\)*([{}])")  # a brace that is not escaped as 
 TEX_CITE = re.compile(r"\\(cite|citep|citet|citeauthor|nocite)\*?\s*((?:\[[^\]]*\]\s*){0,2})\{([^}]*)\}")
 TEX_OPT = re.compile(r"\[([^\]]*)\]")
 TEX_INPUT = re.compile(r"\\(?:input|include)\s*\{([^}]*)\}")
+TEX_GRAPHICS = re.compile(r"\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}")
 TODO_CITE = re.compile(r"%\s*TODO\s+cite", re.I)
+TODO_MARK = re.compile(r"%\s*TODO\s+([A-Za-z]\w{0,19})", re.I)
+OI_ID = re.compile(r"\[\s*OI-(\d+)\s*\]", re.I)
+OI_ROW = re.compile(r"OI-(\d+)", re.I)
+OI_STATES = ("open", "needs-author", "needs-run", "needs-decision", "closed")
+OI_DEFAULT = "open-items.md"
+CB_MAX_CSV = 50
+CB_MAX_ENTRIES = 5000
+CB_MAX_NAMES = 20
+CB_MAX_HEADER = 65536
+FIG_DEFAULT = "figures/manifest.md"
+FIG_MAX_ENTRIES = 200
+FIG_MAX_FILE = 64 * 1024 * 1024
+FIG_MAX_TOTAL = 256 * 1024 * 1024
 
 
 class ConfigError(Exception):
@@ -120,9 +211,31 @@ def load_config(root):
     if not isinstance(sources, dict) or not all(
             isinstance(v, list) and all(isinstance(x, str) for x in v) for v in sources.values()):
         raise ConfigError(f'{CONFIG_NAME}: "sources" must be an object of string lists')
+    open_items = cfg.get("open_items")
+    if open_items is None:
+        open_items = OI_DEFAULT
+    elif open_items is False:
+        open_items = ""
+    elif not isinstance(open_items, str):
+        raise ConfigError(f'{CONFIG_NAME}: "open_items" must be a string')
+    figures_manifest = cfg.get("figures_manifest")
+    if figures_manifest is None:
+        figures_manifest = FIG_DEFAULT
+    elif figures_manifest is False:
+        figures_manifest = ""
+    elif not isinstance(figures_manifest, str):
+        raise ConfigError(f'{CONFIG_NAME}: "figures_manifest" must be a string')
+    codebook = cfg.get("codebook")
+    if codebook is None or codebook is False:
+        codebook = ""
+    elif not isinstance(codebook, str):
+        raise ConfigError(f'{CONFIG_NAME}: "codebook" must be a string')
     docs = cfg.get("docs", ["plan.md", "verification.md"])
     tex = cfg.get("tex") or []
     return {
+        "codebook": codebook,
+        "open_items": open_items,
+        "figures_manifest": figures_manifest,
         "results": results,
         "sources": sources,
         "docs": docs,
@@ -222,6 +335,16 @@ def scan_tex(root, path, entries, state):
             if m:
                 rest = ("%" + com)[m.end():].strip().lstrip(":").strip()
                 state["fails"].append(f"{rel}:{n}: TODO cite marker: {rest}")
+            mk = TODO_MARK.search("%" + com)
+            if mk:
+                kind = mk.group(1).lower()
+                ids = []
+                for i in OI_ID.finditer(com):
+                    oid = f"OI-{int(i.group(1))}"
+                    if oid not in ids:
+                        ids.append(oid)
+                if ids or kind in ("method", "results"):
+                    state["markers"].append({"file": rel, "line": n, "kind": kind, "ids": ids})
     text = "\n".join(code)
     starts = [0]
     for c in code[:-1]:
@@ -242,10 +365,25 @@ def scan_tex(root, path, entries, state):
         name = m.group(1).strip()
         name = name if os.path.splitext(name)[1] else name + ".tex"
         target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
+        found = name.replace("\\", "/")  # a target that is missing still counts, by its written name
+        if target:
+            try:
+                found = target.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                found = ""
+        state["figures"].append({"file": rel, "line": line_of(m.start()), "kind": "input",
+                                 "target": m.group(1).strip(), "found": found})
         if target:
             scan_tex(root, target, entries, state)
         else:
             state["warns"].append(f"{rel}:{line_of(m.start())}: \\input target not found: {m.group(1).strip()}")
+
+    for m in TEX_GRAPHICS.finditer(text):
+        target = m.group(1).strip()
+        if escaped(m.start()) or not target or "\\" in target or "#" in target:
+            continue
+        state["figures"].append({"file": rel, "line": line_of(m.start()), "kind": "graphics",
+                                 "target": target, "found": "", "main": state.get("main", "")})
 
     for m in TEX_CITE.finditer(text):
         if escaped(m.start()):
@@ -275,6 +413,636 @@ def scan_tex(root, path, entries, state):
             state["used"].add(key)
             if located is not None and key not in located:
                 state["no_loc"].append(f"{rel}:{start}: {key}")
+
+
+def read_register(root, rel):
+    """(status, items, warns) for the register at rel. Status: off, missing, unreadable, ok.
+
+    items is a list of {"id", "state", "line"}; an unknown state counts as open."""
+    if not rel:
+        return "off", [], []
+    if fig_rooted(rel):
+        return "unreadable", [], [f"open_items: {rel} is outside the project"]
+    try:
+        path = (root / rel).resolve()
+        path.relative_to(root.resolve())
+    except ValueError:
+        return "unreadable", [], [f"open_items: {rel} is outside the project"]
+    except (OSError, RuntimeError):
+        return "unreadable", [], [f"open_items: {rel} cannot be read"]
+    try:
+        if path.exists() and not path.is_file():
+            return "unreadable", [], [f"open_items: {rel} is not a file"]
+        if not path.is_file():
+            return "missing", [], []
+        text = read_utf8(path)
+    except OSError:
+        return "unreadable", [], [f"open_items: {rel} cannot be read"]
+    if text is None:
+        return "unreadable", [], [f"{rel}: not valid UTF-8 (save the file as UTF-8)"]
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    items, warns, first, col = [], [], {}, None
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = re.split(r"(?<!\\)\|", line)[1:]
+        if cells and not cells[-1].strip():
+            cells.pop()
+        cells = [c.replace("`", "").replace("*", "").strip() for c in cells]
+        head = [c.lower() for c in cells]
+        if head and head[0] == "id" and "state" in head:
+            col = head.index("state")
+            continue
+        m = OI_ROW.fullmatch(cells[0]) if cells and col is not None else None
+        if not m:
+            continue
+        oid = f"OI-{int(m.group(1))}"
+        if oid in first:
+            warns.append(f"{rel}:{n}: duplicate id {oid} (first on line {first[oid]})")
+            continue
+        first[oid] = n
+        raw = cells[col] if col < len(cells) else ""
+        state = raw.lower()
+        if state not in OI_STATES:
+            shown = f' unknown state "{raw}"' if re.fullmatch(r"[A-Za-z][\w-]{0,29}", raw) else " no valid state"
+            warns.append(f"{rel}:{n}: {oid} has{shown} (use open, needs-author, needs-run, needs-decision or closed)")
+            state = "open"
+        items.append({"id": oid, "state": state, "line": n})
+    if col is None:
+        return "unreadable", [], [f"{rel}: no table with ID and State columns"]
+    return "ok", items, warns
+
+
+def open_items_report(rel, status, items, markers):
+    """(warns, INFO text lines, JSON object) for the open-items part of the report."""
+    warns = []
+    tagged = [m for m in markers if m["ids"]]
+    if status == "missing" and tagged:
+        warns.append(f"open_items: {rel} not found")
+    state_of = {i["id"]: i["state"] for i in items}
+    lines = []
+    if status == "ok":
+        for m in tagged:
+            for oid in m["ids"]:
+                if oid not in state_of:
+                    warns.append(f"{m['file']}:{m['line']}: TODO marker names {oid}, which is not in {rel}")
+                elif state_of[oid] == "closed":
+                    warns.append(f"{m['file']}:{m['line']}: TODO marker names {oid}, which is closed in {rel}")
+        if items or markers:
+            counts = {s: sum(1 for i in items if i["state"] == s) for s in OI_STATES}
+            n_open = len(items) - counts["closed"]
+            kinds = ", ".join(f"{counts[s]} {s}" for s in ("needs-author", "needs-run", "needs-decision", "open") if counts[s])
+            lines.append(f"INFO  {n_open} open items{f' ({kinds})' if n_open else ''}, {counts['closed']} closed; "
+                         f"{len(markers)} TODO markers:")
+            for m in markers:
+                ids = " ".join(f"[{oid}]" for oid in m["ids"]) or "(no id)"
+                lines.append(f"       {m['file']}:{m['line']}: {m['kind']} {ids}")
+    if status == "off":
+        return warns, lines, None
+    data = {"register": rel if status == "ok" else None, "items": items if status == "ok" else [], "markers": markers}
+    return warns, lines, data
+
+def safe(text):
+    """text made safe to print: control characters become "?", more than 60 characters are cut."""
+    text = "".join("?" if unicodedata.category(c).startswith("C") else c for c in text)
+    return text if len(text) <= 60 else text[:57] + "..."
+
+
+def cb_cells(line):
+    cells = re.split(r"(?<!\\)\|", line.strip())[1:]
+    if cells and not cells[-1].strip():
+        cells.pop()
+    return [c.replace("\\|", "|").strip() for c in cells]
+
+
+def cb_files(cell):
+    """The normalised file names of a File cell; an empty list means every CSV."""
+    out = []
+    for f in cell.replace("`", "").split(","):
+        f = f.strip().replace("\\", "/")
+        if f.startswith("./"):
+            f = f[2:]
+        if f:
+            out.append(f.casefold() if os.name == "nt" else f)
+    return out
+
+
+def read_codebook(root, rel):
+    """(ok, rows, warns) for the codebook at rel. ok is False when it cannot be used (one WARN).
+
+    rows is a list of {"name", "defined", "files", "line"}."""
+    shown = safe(rel)
+    if fig_rooted(rel):
+        return False, [], [f"codebook: {shown} is outside the project"]
+    try:
+        path = (root / rel).resolve()
+        path.relative_to(root.resolve())
+    except ValueError:
+        return False, [], [f"codebook: {shown} is outside the project"]
+    except (OSError, RuntimeError):
+        return False, [], [f"codebook: {shown} cannot be read"]
+    if path.exists() and not path.is_file():
+        return False, [], [f"codebook: {shown} is not a file"]
+    if not path.is_file():
+        return False, [], [f"codebook: {shown} not found"]
+    try:
+        text = read_utf8(path)
+    except OSError:
+        return False, [], [f"codebook: {shown} cannot be read"]
+    if text is None:
+        return False, [], [f"codebook: {shown}: not valid UTF-8 (save the file as UTF-8)"]
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    rows, warns, head = [], [], None
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip().startswith("|"):
+            if head is not None:
+                break  # the table ended; later tables are ignored
+            continue
+        cells = cb_cells(line)
+        if head is None:
+            names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+            if "column" in names and "meaning" in names:
+                head = names
+            continue
+        if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
+            continue  # the separator row
+        cell = {h: cells[i] if i < len(cells) else "" for i, h in reversed(list(enumerate(head)))}
+        name = cell.get("column", "").replace("`", "").strip()
+        if not name:
+            continue
+        meaning = cell.get("meaning", "").strip()
+        files = cb_files(cell.get("file", ""))
+        dup = next((r for r in rows if r["name"] == name
+                    and (not r["files"] or not files or set(r["files"]) & set(files))), None)
+        if dup:
+            warns.append(f"codebook: {shown}:{n}: duplicate column {safe(name)} (first on line {dup['line']})")
+            continue
+        rows.append({"name": name, "files": files, "line": n,
+                     "defined": bool(meaning) and meaning != "?" and not meaning.upper().startswith("TODO")})
+    if head is None:
+        return False, [], [f"codebook: {shown}: no table with Column and Meaning columns"]
+    return True, rows, warns
+
+
+def walk_csvs(root, entries, warns):
+    """Yield the .csv files named in, or under, the sources.data entries.
+
+    At most CB_MAX_CSV files are yielded and at most CB_MAX_ENTRIES folder entries are
+    looked at in all; a folder is read lazily, so a huge folder is never listed in full.
+    Within a folder the files come by name, then the subfolders by name; when the entry cap
+    cuts a folder short, which of its entries are looked at depends on the order the file
+    system lists them. Symlinked folders are not followed, and a file that resolves outside
+    the project, or into a symlink loop, is skipped."""
+    base = root.resolve()
+    seen, entry_count, csv_count = set(), 0, 0
+
+    def take(p):
+        """The resolved path if p is a .csv inside the project that was not seen yet."""
+        if p.suffix.lower() != ".csv":
+            return None
+        try:
+            r = p.resolve()
+            r.relative_to(base)
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop on Python < 3.13
+            return None
+        if r in seen:
+            return None
+        seen.add(r)
+        return r
+
+    for entry in entries:
+        if entry.lower().startswith(("http://", "https://")):
+            continue
+        try:
+            top = (root / entry).resolve()
+            exists = top.exists()
+            if exists:
+                top.relative_to(base)
+        except ValueError:
+            warns.append(f"codebook: sources.data {safe(entry)} is outside the project; not read")
+            continue
+        except (OSError, RuntimeError):
+            continue
+        if not exists:
+            continue  # already reported as not found
+        stack = [top]
+        while stack:
+            folder = stack.pop()
+            if folder.is_dir():
+                try:
+                    with os.scandir(folder) as it:
+                        chunk = list(itertools.islice(it, CB_MAX_ENTRIES - entry_count + 1))
+                except OSError:
+                    continue
+                over = entry_count + len(chunk) > CB_MAX_ENTRIES
+                chunk = chunk[:CB_MAX_ENTRIES - entry_count]
+                entry_count += len(chunk)
+                files, dirs = [], []
+                for e in chunk:
+                    try:
+                        is_dir = e.is_dir(follow_symlinks=False)
+                        is_file = not is_dir and e.is_file()
+                    except OSError:
+                        continue
+                    if is_dir and not e.name.startswith("."):
+                        dirs.append(e.name)
+                    elif is_file:
+                        files.append(e.name)
+                found = [folder / n for n in sorted(files)]
+            else:
+                over, dirs, found = False, [], [folder]
+            for p in found:
+                r = take(p)
+                if r is None:
+                    continue
+                if csv_count >= CB_MAX_CSV:
+                    warns.append(f"codebook: more than {CB_MAX_CSV} CSV files under sources.data; "
+                                 f"only the first {CB_MAX_CSV} were read")
+                    return
+                csv_count += 1
+                yield r
+            if over:
+                warns.append(f"codebook: sources.data has more than {CB_MAX_ENTRIES} files and folders; "
+                             f"stopped walking after {CB_MAX_ENTRIES}")
+                return
+            stack.extend(folder / d for d in sorted(dirs, reverse=True))
+
+
+def csv_delimiter(line):
+    """The delimiter that occurs most often outside quotes; a tie goes to the comma."""
+    counts = {",": 0, ";": 0, "\t": 0}
+    quoted = False
+    for c in line:
+        if c == '"':
+            quoted = not quoted
+        elif not quoted and c in counts:
+            counts[c] += 1
+    return max(counts, key=lambda d: counts[d])
+
+
+def csv_header(path, shown):
+    """(names, warns): the column names in the first line of the CSV at path."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(CB_MAX_HEADER + 1)
+    except OSError:
+        return [], [f"codebook: {shown}: cannot be read"]
+    cut = [i for i in (data.find(b"\r"), data.find(b"\n")) if i >= 0]
+    if not cut and len(data) > CB_MAX_HEADER:
+        return [], [f"codebook: {shown}: header line longer than 64 KiB; not read"]
+    line = data[:min(cut)] if cut else data
+    try:
+        line = line.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return [], [f"codebook: {shown}: not valid UTF-8; header not read"]
+    if not line.strip():
+        return [], [f"codebook: {shown}: empty; no header row"]
+    try:
+        cells = next(csv.reader([line], delimiter=csv_delimiter(line)))
+    except (csv.Error, StopIteration):
+        return [], [f"codebook: {shown}: header could not be parsed"]
+    cells = [c.strip() for c in cells if c.strip()]
+    names = list(dict.fromkeys(cells))
+    warns = [f"codebook: {shown}: duplicate column {safe(n)}" for n in names if cells.count(n) > 1]
+    return names, warns
+
+
+def codebook_warns(root, rel, data_paths):
+    """The WARN lines for the codebook and the CSV headers under sources.data."""
+    ok, rows, warns = read_codebook(root, rel)
+    if not ok:
+        return warns  # one WARN, and no per-column WARNs
+    base = root.resolve()
+    for path in walk_csvs(root, data_paths, warns):
+        rel_csv = path.relative_to(base).as_posix()
+        shown = safe(rel_csv)
+        names, w = csv_header(path, shown)
+        warns.extend(w)
+        key = rel_csv.casefold() if os.name == "nt" else rel_csv
+        base_name = key.rsplit("/", 1)[-1]
+
+        def covers(r):
+            return not r["files"] or any(f == key or ("/" not in f and f == base_name) for f in r["files"])
+        defined = {r["name"] for r in rows if r["defined"] and covers(r)}
+        missing = [n for n in names if n not in defined]
+        if missing:
+            more = f", and {len(missing) - CB_MAX_NAMES} more" if len(missing) > CB_MAX_NAMES else ""
+            k = len(missing)
+            warns.append(f"codebook: {shown}: {k} column{'s' if k != 1 else ''} not defined in {safe(rel)}: "
+                         + ", ".join(safe(n) for n in missing[:CB_MAX_NAMES]) + more)
+    return warns
+
+
+def fig_key(path):
+    return path.casefold() if os.name == "nt" else path
+
+
+def fig_path(cell):
+    """A manifest path cell as a normalised relative POSIX path ("" when empty)."""
+    p = cell.replace("`", "").strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return posixpath.normpath(p) if p else ""
+
+
+def fig_list(cell):
+    """The items of a comma-separated cell; "-" or empty means none."""
+    items = [i.replace("`", "").strip() for i in cell.split(",")]
+    return [i for i in items if i and i != "-"]
+
+
+def fig_rooted(rel):
+    """True for an absolute path, a drive or UNC root, or one starting with a slash.
+
+    Checked before any filesystem call, so a UNC cell never makes the checker touch a network share."""
+    p = rel.replace("`", "").strip().replace("\\", "/")
+    return p.startswith("/") or PureWindowsPath(p).anchor != "" or PurePosixPath(p).is_absolute()
+
+
+def fig_inside(root, rel):
+    """(resolved path, problem): problem is "outside", "unreadable" or None."""
+    if fig_rooted(rel):
+        return None, "outside"
+    try:
+        path = (root / rel).resolve()
+        path.relative_to(root.resolve())
+    except ValueError:
+        return None, "outside"
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop on Python < 3.13
+        return None, "unreadable"
+    return path, None
+
+
+def read_manifest(root, rel):
+    """(status, entries, warns) for the figures manifest at rel.
+
+    Status: off, missing, unusable, ok. A missing manifest is silent. Each entry is
+    {"id", "line", "output", "script", "inputs", "rows", "stamp", "external"}."""
+    if not rel:
+        return "off", [], []
+    shown = safe(rel)
+    path, problem = fig_inside(root, rel)
+    try:
+        exists = problem == "unreadable" or (fig_rooted(rel) or (path or (root / rel)).exists())
+    except (OSError, ValueError):
+        exists = False
+    if not exists:
+        return "missing", [], []
+    if problem == "outside":
+        return "unusable", [], [f"figures: {shown} is outside the project"]
+    if problem or not path.is_file():
+        return "unusable", [], [f"figures: {shown} is not a file"]
+    try:
+        if path.stat().st_size > FIG_MAX_FILE:
+            return "unusable", [], [f"figures: {shown} is larger than 64 MiB; not read"]
+        text = read_utf8(path)
+    except OSError:
+        return "unusable", [], [f"figures: {shown} cannot be read"]
+    if text is None:
+        return "unusable", [], [f"figures: {shown}: not valid UTF-8 (save the file as UTF-8)"]
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    entries, warns, head, first, over = [], [], None, {}, False
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip().startswith("|"):
+            if head is not None:
+                break  # the table ended; later tables are ignored
+            continue
+        cells = cb_cells(line)
+        if head is None:
+            names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+            if all(k in names for k in ("figure_id", "output", "script", "stamp")):
+                head = names
+            continue
+        if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
+            continue  # the separator row
+        cell = {h: cells[i] if i < len(cells) else "" for i, h in reversed(list(enumerate(head)))}
+        fid = cell["figure_id"].replace("`", "").strip()
+        if not fid:
+            continue
+        if fid in first:
+            warns.append(f"figures: {shown}:{n}: duplicate figure_id {safe(fid)} (first on line {first[fid]})")
+            continue
+        if len(entries) >= FIG_MAX_ENTRIES:
+            over = True
+            break
+        first[fid] = n
+        script = cell["script"].replace("`", "").strip()
+        external = script.lower().startswith("external:")
+        entries.append({
+            "id": fid, "line": n,
+            "output": [fig_path(i) for i in fig_list(cell["output"])],
+            "script": script if external else ("" if script in ("", "-") else fig_path(script)),
+            "inputs": [fig_path(i) for i in fig_list(cell.get("inputs", ""))],
+            "rows": fig_list(cell.get("rows", "")),
+            "stamp": cell["stamp"].replace("`", "").strip().lower(),
+            "external": external,
+        })
+    if head is None:
+        return "unusable", [], [f"figures: {shown}: no table with figure_id, output, script and stamp columns"]
+    if over:
+        warns.append(f"figures: more than {FIG_MAX_ENTRIES} entries in {shown}; only the first {FIG_MAX_ENTRIES} were checked")
+    return "ok", entries, warns
+
+
+def results_rows(root, rel):
+    """(status, rows, warns): the rows of the results file at rel by their id column.
+
+    Status: unset, outside, not a file, no id column, ok. rows maps an id to the row's stripped cells."""
+    if not rel:
+        return "unset", {}, []
+    path, problem = fig_inside(root, rel)
+    if problem == "outside":
+        return "outside", {}, []
+    if problem:
+        return "not a file", {}, []
+    try:
+        if not path.is_file() or path.stat().st_size > FIG_MAX_FILE:
+            return "not a file", {}, []
+        text = read_utf8(path)
+    except OSError:
+        return "not a file", {}, []
+    if text is None:
+        return "not a file", {}, []
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    tables = []  # (id column, rows of cells) for each table with an id column
+    if path.suffix.lower() == ".csv":
+        lines = text.splitlines()
+        try:
+            data = list(csv.reader(lines, delimiter=csv_delimiter(lines[0] if lines else "")))
+        except csv.Error:
+            data = []
+        if data:
+            head = [c.strip().lower() for c in data[0]]
+            if "id" in head:
+                tables.append((head.index("id"), [[c.strip() for c in r] for r in data[1:] if r]))
+    else:
+        col, cur = None, None
+        for line in text.splitlines():
+            if not line.strip().startswith("|"):
+                col = None
+                continue
+            cells = cb_cells(line)
+            if col is None:
+                names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+                if "id" in names:
+                    col, cur = names.index("id"), []
+                    tables.append((col, cur))
+                continue
+            if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
+                continue
+            cur.append(cells)
+    if not tables:
+        return "no id column", {}, []
+    rows, warns, seen = {}, [], set()
+    for col, body in tables:
+        for cells in body:
+            rid = cells[col].replace("`", "").strip() if col < len(cells) else ""
+            if not rid:
+                continue
+            if rid in rows:
+                if rid not in seen:
+                    seen.add(rid)
+                    warns.append(f"figures: {safe(rel)}: duplicate row id {safe(rid)} (the first one is used)")
+                continue
+            rows[rid] = cells
+    return "ok", rows, warns
+
+
+def figure_stamp(root, entry, rows, budget):
+    """The current stamp of an entry, or None when a file or row could not be used.
+
+    rows maps a results row id to its cells. budget is {"left": bytes, "hit": bool}; a file
+    that would pass it is not hashed. Files are only opened to hash their bytes."""
+    names = sorted({p for p in ([entry["script"]] if not entry["external"] else []) + entry["inputs"]})
+    h = hashlib.sha256()
+    for name in names:
+        path, problem = fig_inside(root, name)
+        try:
+            if problem or not path.is_file():
+                return None
+            size = path.stat().st_size
+            if size > FIG_MAX_FILE:
+                return None
+            if size > budget["left"]:
+                budget["hit"] = True
+                return None
+            with open(path, "rb") as f:
+                data = f.read(FIG_MAX_FILE + 1)
+        except (OSError, ValueError):
+            return None
+        budget["left"] -= len(data)
+        h.update(b"file\0" + name.encode("utf-8") + b"\0" + data.replace(b"\r\n", b"\n") + b"\0")
+    for rid in sorted(set(entry["rows"])):
+        h.update(b"row\0" + rid.encode("utf-8") + b"\0" + "\x1f".join(rows[rid]).encode("utf-8") + b"\0")
+    return "sha256:" + h.hexdigest()[:16]
+
+
+def figures_report(root, rel, figures, results_rel):
+    """(warns, INFO text lines, JSON object or None) for the figures manifest at rel."""
+    status, entries, warns = read_manifest(root, rel)
+    if status in ("off", "missing"):
+        return [], [], None
+    shown = safe(rel)
+    data = {"manifest": rel, "entries": [], "uncovered": []}
+    if status == "unusable":
+        return warns, [], data
+    rstatus, rows, rwarns = ("unset", {}, [])
+    if any(e["rows"] and not e["external"] for e in entries):
+        rstatus, rows, rwarns = results_rows(root, results_rel)
+        warns.extend(rwarns)
+    budget = {"left": FIG_MAX_TOTAL, "hit": False}
+    counts = {"current": 0, "changed": 0, "not stamped": 0, "external": 0, "unchecked": 0}
+    for e in entries:
+        where = f"figures: {shown}:{e['line']}: {safe(e['id'])}:"
+        problems = []
+        if not e["output"]:
+            warns.append(f"{where} no output")
+        current = None
+        if e["external"]:
+            state = "external"
+        else:
+            if not e["script"]:
+                problems.append("no script (write external: <where it came from> if no script made it)")
+            parts = ([("script", e["script"])] if e["script"] else []) + [("input", i) for i in e["inputs"]]
+            for kind, p in parts:
+                path, problem = fig_inside(root, p)
+                try:
+                    if problem == "outside":
+                        problems.append(f"{kind} {safe(p)} is outside the project; not read")
+                    elif problem or not path.exists():
+                        problems.append(f"{kind} {safe(p)} not found")
+                    elif not path.is_file():
+                        problems.append(f"{kind} {safe(p)} is a folder; name the files")
+                    elif path.stat().st_size > FIG_MAX_FILE:
+                        problems.append(f"{kind} {safe(p)} is larger than 64 MiB; not stamped")
+                except OSError:
+                    problems.append(f"{kind} {safe(p)} cannot be read")
+            if e["rows"]:
+                if rstatus != "ok":
+                    why = {"unset": 'rows are listed but "results" is not set',
+                           "outside": f"rows are listed but {safe(results_rel)} is outside the project; not read",
+                           "not a file": f"rows are listed but {safe(results_rel)} is not a file",
+                           "no id column": f"rows are listed but {safe(results_rel)} has no id column"}[rstatus]
+                    problems.append(why)
+                else:
+                    problems.extend(f"results row {safe(r)} not in {safe(results_rel)}"
+                                    for r in sorted(set(e["rows"])) if r not in rows)
+            if not problems:
+                current = figure_stamp(root, e, rows, budget)
+                if current is None and not budget["hit"]:
+                    problems.append("a file could not be read; not stamped")
+            if problems or current is None:
+                state = "unchecked"
+            elif not re.fullmatch(r"sha256:[0-9a-f]{16}", e["stamp"]):
+                state = "not stamped"
+                problems.append(f"not stamped yet; current stamp {current}")
+            elif e["stamp"] == current:
+                state = "current"
+            else:
+                state = "changed"
+                problems.append(f"script, inputs or rows changed since the figure was made "
+                                f"(stamp {safe(e['stamp'])}, now {current}); rebuild the figure, "
+                                f"then copy the new stamp into the row")
+        counts[state] += 1
+        warns.extend(f"{where} {p}" for p in problems)
+        data["entries"].append({"id": e["id"], "line": e["line"], "output": e["output"], "script": e["script"],
+                                "inputs": e["inputs"], "rows": e["rows"], "stamp": e["stamp"],
+                                "current": current, "state": state})
+    if budget["hit"]:
+        warns.append("figures: 256 MiB hashed; later entries were not stamped")
+    # Coverage: every figure in the tex must be the output of some entry.
+    outputs = set()
+    for e in entries:
+        for o in e["output"]:
+            outputs.add(fig_key(o))
+            outputs.add(fig_key(posixpath.splitext(o)[0]))
+    folder = fig_key(posixpath.dirname(fig_path(rel)))
+    for f in figures:
+        t = f["target"].replace("\\", "/")
+        if f["kind"] == "input":
+            found = fig_key(f["found"])
+            if not folder or not found.startswith(folder + "/"):
+                continue  # an \input outside the manifest's folder is not a figure
+            cands = {found, fig_key(fig_path(t))}
+        else:
+            here = posixpath.dirname(f["file"])
+            cands = {fig_key(fig_path(t)), fig_key(fig_path(posixpath.join(here, t))),
+                     fig_key(fig_path(posixpath.join(f.get("main", ""), t)))}
+        if not cands & outputs:
+            warns.append(f"figures: {safe(f['file'])}:{f['line']}: {safe(f['target'])} has no entry in {shown}")
+            data["uncovered"].append({"file": f["file"], "line": f["line"], "target": f["target"]})
+    extra = f", {counts['unchecked']} unchecked" if counts["unchecked"] else ""
+    lines = [f"INFO  {len(entries)} figures in {shown}: {counts['current']} current, {counts['changed']} changed, "
+             f"{counts['not stamped']} not stamped, {counts['external']} external{extra}"]
+    for e in entries:
+        if e["external"]:
+            lines.append(f"       {safe(e['id'])}: {safe(e['script'])}")
+    return warns, lines, data
 
 
 def stop(message, code, as_json):
@@ -315,6 +1083,8 @@ def main(argv):
         warns.append(f"results: {cfg['results']} not found")
     for kind, paths in cfg["sources"].items():
         warns.extend(f"sources.{kind}: {p} not found" for p in paths if not (root / p).exists())
+    if cfg["codebook"]:
+        warns.extend(codebook_warns(root, cfg["codebook"], cfg["sources"].get("data", [])))
 
     for doc in cfg["docs"]:
         path = root / doc
@@ -364,13 +1134,21 @@ def main(argv):
                 if not ok and not line.startswith(cfg["exempt_prefixes"]):
                     fails.append(f"{where}: ✓ claim with no [@key] or {pointer_name} pointer")
 
-    tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc}
+    tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc, "markers": [], "figures": []}
     for rel in cfg["tex"]:
         path = root / rel
         if path.is_file():
+            tex["main"] = posixpath.dirname(rel.replace("\\", "/"))  # LaTeX finds graphics from the main file's folder
             scan_tex(root, path, entries, tex)
         else:
             fails.append(f"{rel}: tex missing")
+
+    status, oi_items, oi_warns = read_register(root, cfg["open_items"])
+    more_warns, oi_lines, oi_data = open_items_report(cfg["open_items"], status, oi_items, tex["markers"])
+    warns.extend(oi_warns + more_warns)
+
+    fig_warns, fig_lines, fig_data = figures_report(root, cfg["figures_manifest"], tex["figures"], cfg["results"])
+    warns.extend(fig_warns)
 
     if cfg["strict"]:
         fails.extend(f"{x}: citation has no location (strict)" for x in no_loc)
@@ -387,6 +1165,8 @@ def main(argv):
             "warns": warns,
             "no_location": no_loc,
             "uncited": unused,
+            "open_items": oi_data,
+            **({"figures": fig_data} if fig_data is not None else {}),
         }, ensure_ascii=False, indent=2))
         return 1 if fails else 0
     print(f"bib entries: {len(entries)} ({', '.join(cfg['bibs'])})")
@@ -398,6 +1178,8 @@ def main(argv):
     for x in no_loc:
         print("      ", x)
     print(f"INFO  {len(unused)} bib entries never cited: {', '.join(unused) or '-'}")
+    for x in oi_lines + fig_lines:
+        print(x)
     for f in fails:
         print("FAIL ", f)
     print("RESULT:", "FAIL" if fails else "PASS")

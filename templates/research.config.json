@@ -5,6 +5,9 @@
   "bibs": ["bib/references_papers.bib", "bib/references_web.bib"],
   "tex": [],
   "results": "",
+  "open_items": "open-items.md",
+  "codebook": "",
+  "figures_manifest": "figures/manifest.md",
   "sources": {
     "method": [],
     "data": [],

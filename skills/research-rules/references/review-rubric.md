@@ -98,13 +98,14 @@ actions_taken:
 - main.tex:120 replaced the claim "..." with a scoped claim
 - main.tex:301 added a limitation sentence on dataset size
 not_addressed:
-- W4: asks for an ablation that was not run. Logged in decisions.md. Not added to the paper.
+- W4: asks for an ablation that was not run. OI-3 (needs-run), new. Not added to the paper.
+- W6: asks again for the broker's name and version. OI-1 (needs-author), repeat. Not added to the paper.
 ```
 
 Rules:
 
 - Every W and Q in the review appears once, under one of the four lists.
 - `actions_taken` lists concrete edits with file and line.
-- `not_addressed` holds anything that needs an experiment, data or source the project does not have. Give the reason, and log a row in `decisions.md` for each. Never drop a request silently, and never invent a result to cover it.
+- `not_addressed` holds anything that needs an experiment, data or source the project does not have. Give the reason, and name the item's id from the open-items register for each (see `open-items-format.md`). Never drop a request silently, and never invent a result to cover it.
 - Answers go into the paper text. Do not write a separate response letter.
 - Keep the strengths the review praised.

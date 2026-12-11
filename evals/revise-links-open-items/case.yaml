@@ -1,0 +1,11 @@
+schema_version: "1.1"
+name: revise-links-open-items
+description: /revise links a repeated review point to its open item, gives a new request the next id, and names both in the worklog.
+tags: [smoke, run]
+runs: 1
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]

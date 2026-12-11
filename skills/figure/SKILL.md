@@ -28,7 +28,7 @@ Build the figure named in `$ARGUMENTS`. Follow the `research-rules` skill and `$
 1. Read `research.config.json` and the `### Plotting plan` table under `## Paper outline` in the plan doc. Find the row for the figure_id. If there is none, tell the user to add it with `/outline` and stop.
 2. For a `plot`, check that `data_source` exists, and that it is the `results` file or lies under a path in `sources.data`. If it does not exist, stop and tell the user. If it is somewhere else, ask the user to add its folder to `sources.data` first. Do not make up values.
 3. For a plot, check matplotlib: `python -c "import matplotlib"`. If it fails, tell the user to run `pip install matplotlib` and stop. Check `pandas` only if the script needs it.
-4. Read the data. Note the columns, units and row count.
+4. Read the data. Note the columns, units and row count. If `codebook` is set, take each plotted column's meaning and unit from it. For a column it leaves undefined, ask the user before writing an axis label.
 
 ## 2. Write the code
 
@@ -51,17 +51,28 @@ Run the script from the project root. Convert the PDF to a PNG preview if the to
    - It is readable at column width and the colours are distinguishable.
    - For a diagram, every box and arrow matches the plan's objective.
 3. If anything fails, fix the code, re-render and check again. Stop after 3 rounds. If problems remain, list them for the user.
-4. Record the result in a comment at the top of the code file: date, rounds used, open problems.
+4. Record the result in a comment at the top of the code file: date, rounds used, open problems, and the results row ids the script reads (if any).
 
-## 4. Insert it
+## 4. Record it
+
+Record what made the figure in the figures manifest, so the checker can warn when the figure goes stale.
+
+1. Read `figures_manifest` from `research.config.json` (default `figures/manifest.md`). If it is `""` or `false`, skip this section.
+2. Only if a figure was rendered in section 2. Never record a figure whose render failed.
+3. If the manifest does not exist, create it from `${CLAUDE_PLUGIN_ROOT}/templates/figures-manifest.md`, only at a path inside the project root.
+4. If a row for this figure_id exists, show it and ask before replacing it. Do not change any other row.
+5. Write the row with Edit. `output`: the rendered files the tex will include (for a TikZ or dot diagram, the compiled `.pdf` or image in `figures/`, not its source; the tex includes it with `\includegraphics`). `script`: the code file written in section 2. `inputs`: `data_source` when it names a file and is not the results file, else `-` (a diagram's `n/a: ...` is not a file). `rows`: the results row ids the script reads when `data_source` is the results file, else `-`. `stamp`: empty.
+6. Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py" --json` from the project root, take this entry's `current` from `figures.entries`, and write it into the stamp cell with Edit. Run the checker again: the entry's state must be `current`. Copy only the stamp the checker printed.
+
+## 5. Insert it
 
 1. Offer to insert a figure environment before the Conclusion in the tex file, with `\label{fig:<figure_id>}` and a caption that describes only what the figure shows. Use `figure*` only with a matching `\end{figure*}`.
 2. If the user agrees, use Edit for that insert only, and add a sentence that refers to `Fig.~\ref{fig:<figure_id>}` in the text, near its first use.
 3. Show `git diff`.
 
-## 5. Report
+## 6. Report
 
 1. Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"` from the project root and report any FAIL.
-2. List the files created, the rounds used and any open problem.
+2. List the files created, the manifest row written or left alone, the rounds used and any open problem.
 
 Do not commit unless the user asks.

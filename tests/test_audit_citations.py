@@ -192,6 +192,148 @@ class Quotes(unittest.TestCase):
         self.assertEqual(wrapped.split(), text.split())
 
 
+EN = ("The retrieval model reads the question and the passages that are returned for it, and it scores "
+      "each passage with a small network. We found that the scores of this network are stable when the "
+      "number of passages is changed, which is one of the reasons for the design that we chose. In our "
+      "experiments the system was tested on three corpora and it has also been compared with a strong "
+      "baseline from the literature. The results are reported in the next section, together with the "
+      "cost of each run and an analysis of the errors that are made by both systems. ")
+
+
+def repeat(par, chars=3000, words=400):
+    out = par
+    while (sum(1 for c in out if not c.isspace()) < chars
+           or len(re.findall(r"[^\W\d_]+", out)) < words):
+        out += par
+    return out
+
+
+def shift(text, n):
+    return "".join(c if c.isspace() else chr(ord(c) + n) for c in text)
+
+
+class Unreadable(unittest.TestCase):
+    def check(self, text, verdict, words=300, chars=2000):
+        self.assertGreaterEqual(sum(1 for c in text if not c.isspace()), chars)
+        if words:
+            self.assertGreaterEqual(len(re.findall(r"[^\W\d_]+", text)), words)
+        self.assertEqual(ac.text_verdict(text), verdict)
+        self.assertEqual(ac.unreadable(text), verdict in ("marks", "shifted"))
+
+    def test_shifted_minus_29(self):
+        self.check(shift(repeat(EN), -29), "shifted")
+
+    def test_shifted_plus_3(self):
+        self.check(shift(repeat(EN), 3), "shifted")
+
+    def test_cid_text(self):
+        t = repeat(EN)
+        words = t.split()
+        marked = " ".join("(cid:%d)(cid:%d)" % (i, i + 1) if i % 5 else w for i, w in enumerate(words))
+        self.check(marked, "marks", words=0, chars=1000)
+
+    def test_replacement_char_text(self):
+        t = repeat(EN)
+        self.check("".join("\ufffd" if i % 5 else c for i, c in enumerate(t)), "marks", words=0, chars=1000)
+
+    def test_listed_languages(self):
+        de = ("Das Modell liest die Frage und die Textstellen, die dafür geliefert werden, und es bewertet "
+              "jede Stelle mit einem kleinen Netz. Wir haben gezeigt, dass die Werte nicht von der Anzahl "
+              "der Stellen abhängen, und das ist auch der Grund für den Entwurf, der gewählt wird. ")
+        fr = ("Le modèle lit la question et les passages qui sont donnés pour elle, et il note chaque "
+              "passage avec un petit réseau. Nous avons montré que les scores ne changent pas dans la "
+              "plupart des cas, et c'est la raison pour laquelle ce choix est fait par les auteurs. ")
+        es = ("El modelo lee la pregunta y los pasajes que se devuelven para ella, y puntúa cada uno de "
+              "los pasajes con una red pequeña. Hemos visto que las puntuaciones del modelo no cambian "
+              "con el número de los pasajes, y es la razón por la que se eligió el diseño. ")
+        for par in (EN, de, fr, es):
+            self.check(repeat(par, 2000, 300), "common words")
+
+    def test_ligatures_and_quotes(self):
+        t = repeat(EN.replace("fi", "\ufb01").replace("\"", "") + "\u201cThe system\u2019s answer\u201d is shown. ")
+        self.check(t, "common words")
+
+    def test_formula_heavy(self):
+        par = ("The loss is L = \u03a3 w_i x_i^2 + \u03bb |w|, with 0.5 < \u03bb < 2 and x \u2208 R^n. "
+               "Table 3: 12.4 13.1 9.8 7.7 | 55.2 56.0 40.1 38.9 | 1 2 3 4 5 6 7 8 9 10 11 12. "
+               "We note that the bound of the loss is tight for the data in the table. ")
+        self.check(repeat(par, 2000, 300), "common words")
+
+    def test_unlisted_latin_languages(self):
+        pl = ("Model czyta pytanie oraz fragmenty, które zostały zwrócone, a następnie ocenia każdy "
+              "fragment małą siecią. Okazało się, że wyniki sieci pozostają stabilne, gdy zmienia się "
+              "liczba fragmentów, i dlatego wybrano taki układ. Badania przeprowadzono trzykrotnie. ")
+        cs = ("Model čte otázku a úryvky, které jsou vráceny, a každý úryvek ohodnotí malou sítí. "
+              "Zjistili jsme, že výsledky sítě zůstávají stabilní, když změníme počet úryvků, a proto "
+              "byl zvolen právě takový návrh. Pokusy byly provedeny třikrát. ")
+        tr = ("Model soruyu ve geri döndürülen parçaları okur, ardından her parçayı küçük bir ağla "
+              "puanlar. Ağın puanlarının parça sayısı değiştiğinde kararlı kaldığını gördük, bu yüzden "
+              "böyle bir tasarım seçildi. Deneyler üç kez yapıldı. ")
+        vi = ("Mô hình đọc câu hỏi và các đoạn văn được trả về, sau đó chấm điểm từng đoạn bằng một "
+              "mạng nhỏ. Chúng tôi thấy rằng điểm số của mạng vẫn ổn định khi số đoạn văn thay đổi, "
+              "và vì vậy thiết kế này đã được chọn. Các thí nghiệm được thực hiện ba lần. ")
+        for par in (pl, cs, tr, vi):
+            self.check(repeat(par, 2000, 300), "no shift")
+
+    def test_non_latin(self):
+        ru = ("Модель читает вопрос и найденные отрывки, а затем оценивает каждый отрывок небольшой "
+              "сетью. Мы выяснили, что оценки сети остаются стабильными при изменении числа отрывков. ")
+        zh = "该模型读取问题和返回的段落，然后用一个小型网络为每个段落打分。我们发现网络的得分在段落数量变化时保持稳定。"
+        self.check(repeat(ru, 2000, 300), "non-Latin")
+        self.check(zh * 60, "non-Latin", words=0)
+
+    def test_partial_cid_markers(self):
+        words = repeat(EN, 2000, 300).split()
+        # One (cid:N) per letter of every tenth word: about 10% of the glyphs are markers.
+        t = " ".join("".join("(cid:%d)" % (i * 20 + j) for j in range(len(w))) if i % 10 == 3 else w
+                     for i, w in enumerate(words))
+        g = ac.CID.sub("\ufffd", t)
+        share = g.count("\ufffd") / sum(1 for c in g if not c.isspace())
+        self.assertGreater(share, 0.08)
+        self.assertLess(share, 0.12)
+        self.check(t, "common words")
+
+    def test_short_text(self):
+        t = shift(EN, -29)[:600]
+        self.assertLess(sum(1 for c in t if not c.isspace()), 1000)
+        self.check(t, "short", words=0, chars=0)
+
+    def test_run_together_text(self):
+        t = "".join(repeat(EN, 2000, 300).split())
+        self.check(t, "few words", words=0, chars=1000)
+
+
+class UnreadableFetch(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.cache, ignore_errors=True)
+        self.texts = {}
+        orig = ac.zget
+        self.addCleanup(setattr, ac, "zget", orig)
+        ac.zget = self.fake
+
+    def fake(self, path, params=None):
+        if path == "/users/0/items/AAA/children":
+            return [{"data": {"key": a, "contentType": "application/pdf"}} for a in self.texts]
+        for a, t in self.texts.items():
+            if path == f"/users/0/items/{a}/fulltext":
+                return {"content": t}
+        raise AssertionError(path)
+
+    def test_unreadable_pdf(self):
+        self.texts = {"P1": shift(repeat(EN), -29)}
+        r = ac.fetch_one("k", ("/users/0", "AAA", "key"), self.cache)
+        self.assertEqual(r, {"status": "unreadable text", "matched": "key", "library": "/users/0"})
+        self.assertFalse((self.cache / ac.key_file("k")).exists())
+
+    def test_next_pdf_after_unreadable(self):
+        good = repeat(EN)
+        self.texts = {"P1": shift(good, -29), "P2": good}
+        r = ac.fetch_one("k", ("/users/0", "AAA", "key"), self.cache)
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual((self.cache / ac.key_file("k")).read_text(encoding="utf-8").split(), good.split())
+
+
 class EndToEnd(Project):
     def setUp(self):
         super().setUp()
@@ -231,7 +373,8 @@ class EndToEnd(Project):
         self.assertIn("does not detect selective citing", text)
         heads = re.findall(r"^## (.+)$", text, re.M)
         self.assertEqual(heads, ["Bib entry problems (2)", "No supporting quote found (2)",
-                                 "No source text (1)", "Quote found (2)", "Index in paper order (5)"])
+                                 "No source text (1)", "Quote found (2)",
+                                 "Uncited sentences, not audited (1)", "Index in paper order (5)"])
         self.assertRegex(text, r"\nFingerprint: `[0-9a-f]{12}` ")
         self.assertRegex(text, r'\n<!-- audit section="Related Work" fingerprint=[0-9a-f]{12} written=\d{4}-\d\d-\d\dT[\d:.]+Z -->\n')
         self.assertRegex(text, r"\n### r5 · sections/related\.tex:7, `epsilon2018`")
@@ -263,6 +406,25 @@ class EndToEnd(Project):
         code, out = run(self.tmp, "verify", "--in", "q.json")
         self.assertEqual(code, 0, out)
         self.assertIn("r4\tdelta2022\tquote found", out)
+
+    def test_unreadable_text_end_to_end(self):
+        (self.tmp / "texts" / "alpha2020.txt").write_text(shift(repeat(EN), -29), encoding="utf-8")
+        for args in (["rows"], ["bib"]):
+            run(self.tmp, *args)
+        code, out = run(self.tmp, "fetch", "--text-dir", "texts")
+        lines = out.splitlines()
+        self.assertIn("TEXT  alpha2020\tunreadable text", lines)
+        self.assertIn("COUNT papers=5 with_text=3", lines)
+        self.assertFalse((self.tmp / "audits" / ".cache" / ac.key_file("alpha2020")).exists())
+        (self.tmp / "q.json").write_text(json.dumps({"r1": None}), encoding="utf-8")
+        code, out = run(self.tmp, "verify", "--in", "q.json")
+        self.assertIn("r1\talpha2020\tno source text (unreadable text)", out)
+        self.assertIn('"no source text"=2', out)
+        run(self.tmp, "report", "--date", "2026-01-02")
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        section = text.split("## No source text (2)")[1].split("## Quote found")[0]
+        self.assertIn("### r1 \u00b7 sections/related.tex:3, `alpha2020`", section)
+        self.assertIn("unreadable text", section)
 
     def test_report_caps_and_escapes_quotes(self):
         long = "Dense attention remains the default choice in prior systems because it is simple"
@@ -312,6 +474,202 @@ class EndToEnd(Project):
         for p in new:
             if p.name != "q.json":
                 self.assertEqual(p.relative_to(self.tmp).parts[0], "audits", p)
+
+
+class Uncited(Project):
+    def uncited(self, files, section=None):
+        self.make(files)
+        code, out = run(self.tmp, "rows", "--json", *(["--section", section] if section else []))
+        self.assertEqual(code, 0, out)
+        return json.loads(out[out.index("{"):])
+
+    def test_backref_and_neutral_after_cite(self):
+        data = self.uncited({"main.tex": "\\section{Related Work}\nCited sentence \\cite{a}. This extends it. Logs are plain text.\n"})
+        self.assertEqual([r["key"] for r in data["rows"]], ["a"])
+        u = data["uncited"]
+        self.assertEqual(u["own"], 0)
+        self.assertEqual([(s["sentence"], s["after"], s["back_reference"], s["file"], s["line"]) for s in u["sentences"]],
+                         [("This extends it.", ["a"], True, "main.tex", 2),
+                          ("Logs are plain text.", ["a"], False, "main.tex", 2)])
+
+    def test_no_cite_in_paragraph_window_and_paragraph_end(self):
+        tex = ("\\section{Related Work}\n"
+               "This one has no earlier cite in the paragraph. Another sentence \\cite{a}. "
+               "Now one more of them is here.\n"
+               "Then a long start where the word this is sixth.\n"
+               "\n"
+               "This starts a new paragraph.\n"
+               "\\subsection{Sub}\n"
+               "Cited here \\cite{b}.\n"
+               "\\subsection{Next}\n"
+               "These words follow a heading.\n")
+        s = self.uncited({"main.tex": tex})["uncited"]["sentences"]
+        got = {x["sentence"]: (x["after"], x["back_reference"]) for x in s}
+        self.assertEqual(got["This one has no earlier cite in the paragraph."], ([], False))
+        self.assertEqual(got["Now one more of them is here."], (["a"], False))
+        self.assertEqual(got["Then a long start where the word this is sixth."], (["a"], False))
+        self.assertEqual(got["This starts a new paragraph."], ([], False))
+        self.assertEqual(got["These words follow a heading."], ([], False))
+
+    def test_own_marker(self):
+        tex = ("\\section{Related Work}\n"
+               "Cited \\cite{a}. Same line is mine. % [own]\n"
+               "Cited again \\cite{b}.\n"
+               "Two line sentence starts here\n"
+               "and ends here. % [ OWN ]\n"
+               "Cited third \\cite{c}.\n"
+               "% [own]\n"
+               "Above the line is mine.\n"
+               "Cited fourth \\cite{d}.\n"
+               "% [own]\n"
+               "Cited fifth \\cite{e}. Still listed after a cited start.\n"
+               "Listed one is here too.\n")
+        u = self.uncited({"main.tex": tex})["uncited"]
+        self.assertEqual(u["own"], 3)
+        self.assertEqual([s["sentence"] for s in u["sentences"]],
+                         ["Still listed after a cited start.", "Listed one is here too."])
+
+    def test_non_prose_other_section_and_nocite(self):
+        tex = ("\\section{Related Work}\n"
+               "\\label{sec:rw}\n"
+               "\n"
+               "Only a nocite here \\nocite{k}.\n"
+               "\n"
+               "\\begin{figure}\n\\centering\n\\includegraphics[width=\\linewidth]{f.png}\n\\end{figure}\n"
+               "\\section{Method}\n"
+               "An uncited sentence in another section.\n")
+        s = self.uncited({"main.tex": tex})["uncited"]["sentences"]
+        self.assertEqual([x["sentence"] for x in s], ["Only a nocite here \\nocite{k}."])
+
+    def test_display_math_alone_is_not_listed(self):
+        tex = ("\\section{Related Work}\n"
+               "Cited \\cite{a}.\n"
+               "\n"
+               "\\begin{equation}\n  y = a x + b c \\label{eq:one}\n\\end{equation}\n"
+               "\n"
+               "\\begin{align*}\n  p &= q + r \\\\\n  s &= t\n\\end{align*}\n"
+               "\n"
+               "\\[ u = v + w \\]\n"
+               "\n"
+               "Prose after the math is listed.\n")
+        s = self.uncited({"main.tex": tex})["uncited"]["sentences"]
+        self.assertEqual([x["sentence"] for x in s], ["Prose after the math is listed."])
+
+    def test_rows_and_sid_unchanged(self):
+        plain = "\\section{Related Work}\nFirst \\cite{a}. Second \\cite{b}.\n"
+        extra = "\\section{Related Work}\nFirst \\cite{a}. Between them is text. Second \\cite{b}. This is after.\n"
+        r1 = self.uncited({"main.tex": plain})["rows"]
+        r2 = self.uncited({"main.tex": extra})["rows"]
+        strip = lambda rows: [{k: v for k, v in r.items() if k != "sentence"} for r in rows]
+        self.assertEqual(strip(r1), strip(r2))
+        self.assertEqual(r2, [
+            {"id": "r1", "sid": "s1", "file": "main.tex", "line": 2, "section": "Related Work",
+             "sentence": "First \\cite{a}.", "key": "a", "location": ""},
+            {"id": "r2", "sid": "s2", "file": "main.tex", "line": 2, "section": "Related Work",
+             "sentence": "Second \\cite{b}.", "key": "b", "location": ""}])
+
+    def full_run(self, tex, quotes=None):
+        self.make({"main.tex": tex})
+        (self.tmp / "texts").mkdir()
+        (self.tmp / "texts" / "a.txt").write_text("sparse gating halves the routing cost of large models", encoding="utf-8")
+        (self.tmp / "q.json").write_text(json.dumps(quotes or {}), encoding="utf-8")
+        outs = {}
+        for name, args in (("rows", ["rows"]), ("bib", ["bib"]), ("fetch", ["fetch", "--text-dir", "texts"]),
+                           ("verify", ["verify", "--in", "q.json"])):
+            code, outs[name] = run(self.tmp, *args)
+            self.assertEqual(code, 0, outs[name])
+        return outs
+
+    def report(self):
+        code, out = run(self.tmp, "report", "--date", "2026-01-02")
+        self.assertEqual(code, 0, out)
+        return out, (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+
+    def test_console_counts_only(self):
+        outs = self.full_run("\\section{Related Work}\nSparse \\cite{a}. This secret plant stays quiet. Other plant sentence.\n"
+                             "Own plant here. % [own]\n")
+        lines = outs["rows"].rstrip().splitlines()
+        self.assertEqual(lines[-2], "UNCITED sentences=2 back_reference=1 own=1")
+        self.assertTrue(lines[-1].startswith("COUNT section="))
+        out, _ = self.report()
+        self.assertIn("UNCITED sentences=2 back_reference=1 own=1", out)
+        for text in (outs["rows"], out):
+            self.assertNotIn("secret plant", text)
+            self.assertNotIn("Other plant", text)
+
+    def test_fingerprint_ignores_uncited(self):
+        self.full_run("\\section{Related Work}\nSparse \\cite{a}. First uncited sentence here.\n")
+        self.report()
+        code, out = run(self.tmp, "rows")
+        self.assertIn("SAME  report=audits/2026-01-02.md", out)
+        (self.tmp / "main.tex").write_text("\\section{Related Work}\nSparse \\cite{a}. A very different uncited one.\n", encoding="utf-8")
+        code, out = run(self.tmp, "rows")
+        self.assertIn("SAME  report=audits/2026-01-02.md", out)
+
+    def test_report_section(self):
+        long = "Long " + "word " * 140
+        tex = ("\\section{Related Work}\nSparse \\cite{a}. They use pipes | and a # sign here.\n"
+               "Plain neutral sentence here. Cited too \\cite{a,b}. Such methods fail often.\n"
+               "\n" + long + ".\nMine is this one. % [own]\n"
+               "\\section{Method}\nOther.\n")
+        self.full_run(tex)
+        _, text = self.report()
+        heads = re.findall(r"^## (.+)$", text, re.M)
+        self.assertEqual(heads[-3:], ["Quote found (0)",
+                                      "Uncited sentences, not audited (4; 2 with a back-reference after a cite)",
+                                      "Index in paper order (3)"])
+        sec = text.split("## Uncited sentences")[1].split("## Index")[0]
+        self.assertIn("- main.tex:2, after `a`, back-reference after a cite: They use pipes \\| and a \\# sign here.", sec)
+        self.assertIn("- main.tex:3, after `a`: Plain neutral sentence here.", sec)
+        self.assertIn("- main.tex:3, after `a`, `b`, back-reference after a cite: Such methods fail often.", sec)
+        self.assertIn("- main.tex:5, no earlier cite in the paragraph: Long word", sec)
+        self.assertIn("\u2026\n", sec)
+        self.assertNotIn("word " * 140, sec)
+        self.assertIn("1 sentence(s) marked `% [own]` are not listed.", sec)
+        self.assertNotIn("Other.", sec)
+
+    def test_old_rows_json_reports_as_before(self):
+        self.full_run("\\section{Related Work}\nSparse \\cite{a}. Uncited sentence here.\n")
+        p = self.tmp / "audits" / ".cache" / "rows.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        del data["uncited"]
+        p.write_text(json.dumps(data), encoding="utf-8")
+        out, text = self.report()
+        self.assertNotIn("UNCITED", out)
+        self.assertNotIn("Uncited", text)
+
+    EXPECTED = (
+        "# Citation audit, 2026-01-02\n\n"
+        "Section: Related Work. Cited sentences: 2. Rows: 2. Papers: 2.\n\n"
+        "Fingerprint: `78c509b0ca85` (changes when a cited sentence or its bib entry changes).\n\n\n"
+        "> **Read this first.** `quote found` means the source contains the quoted words. It does not mean the source "
+        "supports the sentence: read each quote against its sentence. The audit does not detect selective citing "
+        "(a source that qualifies the quote elsewhere). One quote may back only one of several claims in a sentence; "
+        "check every claim. Quotes were proposed by a model and checked by a script against the PDF's indexed text.\n\n"
+        "## Bib entry problems (2)\n\nMissing from the bib or missing required fields:\n\n"
+        "- `a` (-, -): not in any configured bib file\n- `b` (-, -): not in any configured bib file\n\n"
+        "Notes (not counted):\n\n- no bib/bib\\_verification\\_log.md: where the cited entries came from was not checked\n\n\n"
+        "## No supporting quote found (1)\n\n### r2 \u00b7 main.tex:2, `b`, no recorded location\n\n"
+        "Sentence (s2): Dense attention stays the default \\\\cite{b}.\n\nResult: no supporting quote found.\n\n\n"
+        "## No source text (0)\n\nNone.\n\n## Quote found (1)\n\n### r1 \u00b7 main.tex:2, `a`, no recorded location\n\n"
+        "Sentence (s1): Sparse gating halves the routing cost \\\\cite{a}.\n\nResult: quote found.\n\n"
+        "> Quote: \u201csparse gating halves the routing cost of large models\u201d\n\n\n"
+        "## Index in paper order (2)\n\n| Row | Place | Key | Result |\n| --- | --- | --- | --- |\n"
+        "| r1 | main.tex:2 | a | quote found |\n| r2 | main.tex:2 | b | no supporting quote found |\n")
+
+    def test_fully_cited_report_unchanged(self):
+        # EXPECTED is the report the release/0.6.0 script wrote for this project.
+        self.make({"main.tex": "\\section{Related Work}\nSparse gating halves the routing cost \\cite{a}. "
+                               "Dense attention stays the default \\cite{b}.\n"})
+        (self.tmp / "texts").mkdir()
+        (self.tmp / "texts" / "a.txt").write_text("sparse gating halves the routing cost of large models", encoding="utf-8")
+        (self.tmp / "texts" / "b.txt").write_text("dense attention stays the default choice", encoding="utf-8")
+        (self.tmp / "q.json").write_text(json.dumps({"r1": "sparse gating halves the routing cost of large models", "r2": None}), encoding="utf-8")
+        for args in (["rows"], ["bib"], ["fetch", "--text-dir", "texts"], ["verify", "--in", "q.json"]):
+            self.assertEqual(run(self.tmp, *args)[0], 0)
+        _, text = self.report()
+        text = "".join(l for l in text.splitlines(keepends=True) if not l.startswith("<!-- audit"))
+        self.assertEqual(text, self.EXPECTED)
 
 
 class MoreScanner(Project):
@@ -377,6 +735,10 @@ class MoreQuotes(unittest.TestCase):
     def test_truncated_paper_with_no_quote_is_no_source_text(self):
         r = self.check({"status": "ok", "truncated": True, "pages": "100 of 140"}, {"r1": None})
         self.assertTrue(r.startswith("no source text (truncated"), r)
+
+    def test_unreadable_status_is_no_source_text(self):
+        r = self.check({"status": "unreadable text"}, {"r1": None})
+        self.assertEqual(r, "no source text (unreadable text)")
 
     def test_too_many_pieces(self):
         q = "alpha beta gamma ... delta epsilon zeta ... eta theta alpha ... beta gamma delta"

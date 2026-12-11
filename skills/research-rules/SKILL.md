@@ -15,6 +15,7 @@ Read `research.config.json` at the project root first. It names the files, the Z
 | --- | --- |
 | `plan.md` | The research plan. Single source of truth |
 | `decisions.md` | One dated row per decision, with the reason |
+| `open-items.md` | Optional. The open-items register: one row per thing the paper still needs, with a stable id (`OI-n`), a state and the reviews that raised it. Format: `references/open-items-format.md` |
 | `verification.md` | Dated fact-check passes on the plan, plus pointers to `checks/` |
 | `checks/YYYY-MM-DD-<topic>.md` | Standalone research checks. Immutable once committed |
 | `bib/references_papers.bib` | Papers and preprints |
@@ -23,9 +24,10 @@ Read `research.config.json` at the project root first. It names the files, the Z
 | the `tex` files (e.g. `main.tex`) | Optional. The paper source. The checker reads these too |
 | the `results` file (e.g. `results.md`) | Optional. The only source of numbers in the paper. Format: `references/results-format.md` |
 | the `sources` paths | Optional. `sources.method`: files that describe the method, read together with the plan's Method section. `sources.data` and `sources.code`: where figure data and experiment code live |
+| the `codebook` file | Optional. A table that says what each data column means (`templates/codebook.md`). The checker warns about `.csv` columns under `sources.data` that it does not define. A column with no written meaning is not interpreted in the paper |
 | `reviews/` | Optional. Mock reviews saved by `/mock-review` |
 | `worklog.md` | Optional. What each `/revise` round changed or declined |
-| `figures/` | Optional. Figure files and their plotting scripts |
+| `figures/` | Optional. Figure files and their plotting scripts. `figures/manifest.md` (key `figures_manifest`) records what made each figure (`templates/figures-manifest.md`) |
 
 ## Rules
 
@@ -64,5 +66,5 @@ The library is reached through the plugin's Zotero MCP server: reads go through 
 | `/figure <figure_id>` | Make one figure from the plotting plan, with its script and data source |
 | `/mock-review` | Review the paper read-only (rubric scores, weaknesses, questions) and save the review as a new file in `reviews/` |
 | `/audit-citations [--section <name>]` | For each cited sentence in one section, check that the cited PDF holds a supporting quote; report in `audits/`. Changes nothing else |
-| `/revise <reviews/file.md>` | Apply a saved review with targeted edits and log it in `worklog.md` and `decisions.md` |
+| `/revise <reviews/file.md>` | Apply a saved review with targeted edits, log it in `worklog.md`, and link each unmet request to an item in `open-items.md` |
 | `/format-check` | Layout only: compile log, page limit and anonymity settings; never changes content or citations |

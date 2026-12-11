@@ -33,13 +33,14 @@ Fill the `paper` keys (`venue`, `page_limit`, `cutoff_date`, `anonymous`) only i
 Copy each file from `${CLAUDE_PLUGIN_ROOT}/templates/` into the project, keeping the relative paths:
 
 ```
-research.config.json  CLAUDE.md  plan.md  decisions.md  verification.md
+research.config.json  CLAUDE.md  plan.md  decisions.md  open-items.md  verification.md
 bib/references_papers.bib  bib/references_web.bib  bib/bib_verification_log.md
 ```
 
 - **Never overwrite.** If a file exists, leave it and report it. For an existing `CLAUDE.md`, append the template's "Research workflow" section only if the file does not already mention `research.config.json`.
 - Fill the placeholders: `<PROJECT_TITLE>`, `<COLLECTION>`, `<PDF_FOLDER>`, `<TODAY>` (YYYY-MM-DD), and the `venues` and `sources` lists in `research.config.json`. Use forward slashes or escaped backslashes in JSON paths.
 - Create an empty `checks/` folder with a `.gitkeep`.
+- **Codebook.** If `sources.data` is non-empty, copy `${CLAUDE_PLUGIN_ROOT}/templates/codebook.md` to `codebook.md` in the first `sources.data` entry's folder. If that entry is a file, use its folder instead; if it is a file at the root, use the root. Use the project root instead when that folder resolves outside the project root (an absolute path, a `../` path or a link out), or when `git check-ignore -q <folder>/codebook.md` exits 0 (the codebook is hand-written and must be versioned; say so in the report). If the codebook file exists, do not overwrite it. Set `codebook` to that path only if this run wrote `research.config.json`; if the config already existed, do not edit it, and show the user the line to add (`"codebook": "<path>"`). The stub holds only the header row; do not fill in column names from the data.
 
 ## 3. Zotero
 
@@ -58,7 +59,7 @@ The project is tied to one Zotero collection by its key, `zotero.collection_key`
 
 1. Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"`. It must print `RESULT: PASS` on a fresh scaffold. In adopt mode, report FAIL lines to the user and fix none of them in existing files without asking.
 2. If git was requested, `git init` and make one commit, `Set up research project`.
-3. Report: files created, files skipped, the collection name and key, the `results` and `sources` paths (or that they are empty), the checker result, and the next commands (`/find-gap`, `/add-papers`). Say that `/research-init bind` checks or changes the collection later.
+3. Report: files created, files skipped, the collection name and key, the `results` and `sources` paths (or that they are empty), the codebook path if a stub was created, the checker result, and the next commands (`/find-gap`, `/add-papers`). Say that `/research-init bind` checks or changes the collection later.
 
 ## Paper template (`--paper`, new project)
 
@@ -75,7 +76,7 @@ Use it when the directory already has `.tex` or `.bib` files, or the user says "
 1. **Find the main tex.** The `.tex` files that contain `\documentclass` are the main files. Add every file they pull in with `\input` or `\include`, following the chain. Paths are relative to the project root. Skip build folders and templates the project does not use.
 2. **Find the bibs.** Read `\bibliography{...}` and `\addbibresource{...}` in the main files (a name without `.bib` gets the extension). If there are none, use every `.bib` file in the directory.
 3. **Write `research.config.json`** from the template (title: `$ARGUMENTS` with the `--paper` and `adopt` flags stripped, else the folder name; collection: the answer to question 1, else the same title), with `bibs` and `tex` set to what you found, and `docs` set to `["plan.md", "verification.md"]`. Keep `verified_claim_docs` at its template value. If `research.config.json` already exists, do not edit it. Show the user what it should contain. The one exception is step 7, which may fill an empty `zotero.collection_key`.
-4. **Create only what is missing:** `plan.md`, `verification.md`, `decisions.md` from the templates, and `bib/bib_verification_log.md` if no log exists. Create `checks/` with a `.gitkeep` if it is missing.
+4. **Create only what is missing:** `plan.md`, `verification.md`, `decisions.md`, `open-items.md` from the templates, and `bib/bib_verification_log.md` if no log exists. Create `checks/` with a `.gitkeep` if it is missing. Create the codebook stub as in step 2 ("Codebook"), only if `sources.data` is non-empty, and set `codebook` only in a config this run wrote (step 3 forbids editing an existing one).
 5. **Never overwrite or modify an existing file.** This includes the tex files, the bib files, `.gitignore` and `CLAUDE.md`. Skip the `CLAUDE.md` append in step 2 above.
 6. **Report ignored bibs.** For each bib file, and for `bib/bib_verification_log.md`, run `git check-ignore -v <path>`. Exit code 0 plus a printed line means the path is ignored: report that rule and its file, and do not change it. Exit code 1 means it is not ignored. Check each path on its own: the log can be ignored when the bib is not. Explain that when the bib files are ignored, the checker's source of truth is not versioned, so a clone or a CI run cannot check the citations. If the directory is not a git repository, say that the check was skipped.
 7. **Zotero.** Do step 3 above as usual. If `research.config.json` already existed: when its `zotero.collection_key` is empty, look the collection up (or create it) and write only that key; when it is set, verify it as in "Bind mode" with no name, and change nothing.
