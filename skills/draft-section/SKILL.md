@@ -55,7 +55,7 @@ Zotero tools are named here in short form. The full tool name is `mcp__plugin_zo
 6. If `paper.anonymous` is true, write no author names, affiliations, repository links or acknowledgments, and cite your own work in the third person.
 7. Papers dated after `paper.cutoff_date` are concurrent work. Describe them as such. Do not call them baselines, and do not claim to beat them unless the results file includes them.
 8. Figures: use only files that exist in `figures/`. Reference each with `Fig.~\ref{fig:<figure_id>}` and describe it as it is drawn, not as you wish it were. Tables and figures go before the Conclusion.
-9. If the outline asks for an experiment that is not in the results file, do not write it. Record it as an item in the open-items register, and put its marker in the text. `decisions.md` gets a row only for a decision, and the row names the id.
+9. If the outline asks for an experiment that is not in the results file, do not write it. Record it as an item in the open-items register, and put its marker in the text. `decisions.md` gets a row only for a decision, and the row names the id if there is one.
 
 ## 4. Check and report
 

@@ -58,20 +58,20 @@ Keep the register as the format file says. For every plan row whose `OI` cell is
 - Add `reviews/<file> <point id>` to that row's `Raised in` cell. If the item is closed and this run does not settle it, reopen it.
 - An item an edit in this run settles is set to `closed` with today's date, and its markers are removed.
 
-For each plan row whose `OI` cell is `new` or `new (near OI-n)` (a `not_addressed` row that needs work the project has not done, or an edit that leaves a `% TODO` marker):
+For each `not_addressed` row that needs work the project has not done and whose `OI` cell is `new` or `new (near OI-n)`:
 
 - Add a row with the next id (highest number plus one), in the register's existing format. State what would settle it in `Needs`.
 
 For all rows:
 
 - A marker this run writes carries the id (`% TODO method [OI-n]: ...`). Add the id to a marker already in the tex for a linked item.
-- Add a row to `decisions.md` only for a decision the user makes about an item, and name the id in it.
+- Add a row to `decisions.md` only for a decision the user makes about an item, and name the id in it if there is one.
 
 If `open_items` in `research.config.json` is `""` or `false`, the register is off: do not read, create or write it, and write markers without an id. Otherwise, if there is no register, create it from `${CLAUDE_PLUGIN_ROOT}/templates/open-items.md` when the first item is logged. The register was checked in step 1; never edit or rewrite one the check called unreadable. Write the register only at a path inside the project root; if `open_items` points outside it, report that and stop.
 
 ## 4. Write the worklog
 
-Append one dated section to `worklog.md` at the project root, in the structure from the rubric file: `addressed_weaknesses`, `integrated_answers`, `actions_taken` (with file:line), `not_addressed` (each line names its open-item id). Create the file if it does not exist. Do not change earlier sections.
+Append one dated section to `worklog.md` at the project root, in the structure from the rubric file: `addressed_weaknesses`, `integrated_answers`, `actions_taken` (with file:line), `not_addressed` (each line names its open-item id when the register is on). Create the file if it does not exist. Do not change earlier sections.
 
 ## 5. Show the diff
 
@@ -93,6 +93,6 @@ Report the result. Fix any FAIL your edits caused, except `TODO cite` markers, w
 
 ## 7. Report and stop
 
-Report the files changed, the counts per worklog list, the open items opened, matched, reopened and closed, and the checker result. Do not commit unless the user asks.
+Report the files changed, the counts per worklog list, the open items opened, matched, reopened and closed (when the register is on), and the checker result. Do not commit unless the user asks.
 
 Optional, manual: to test the revision, the user can run `/mock-review` again and compare the scores. PaperOrchestra does this in a loop and keeps a revision only if the Overall score goes up. This plugin has no automatic loop. Do not start one, and do not run `/mock-review` yourself.

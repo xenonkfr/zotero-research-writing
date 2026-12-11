@@ -52,6 +52,6 @@ A wrong match changes only the register and the worklog; the review file is neve
 - New item: add a row with the next id and the state that fits (`open` if unsure).
 - Close: set `State` to `closed`, put today's date in `Closed`, and remove the item's markers from the tex.
 - Reopen: set `State` back to the state that fits (`open` if unsure), empty `Closed`, add the review reference to `Raised in`, and restore or add the marker if the paper still lacks the thing.
-- `decisions.md` gets a row only for a real decision the user makes about an item, and that row names the id. Requests the paper cannot meet go in the register, not in `decisions.md`.
+- `decisions.md` gets a row only for a real decision the user makes about an item, and that row names the id if there is one. Requests the paper cannot meet go in the register, not in `decisions.md`.
 
 `/mock-review` never reads or writes the register.
