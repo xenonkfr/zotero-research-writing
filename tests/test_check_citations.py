@@ -862,8 +862,9 @@ class Codebook(Tmp):
 
     def test_entry_cap_stops_the_walk_early(self):
         d = self.tmp / "data"
-        d.mkdir(parents=True)
+        (d / "sub").mkdir(parents=True)
         (d / "a.csv").write_text("k\n", encoding="utf-8")
+        (d / "sub" / "b.csv").write_text("k\n", encoding="utf-8")  # past the cap in any listing order
         for i in range(5100):
             (d / f"f{i:05d}.txt").write_bytes(b"")
         self.project({}, {"codebook": "codebook.md", "sources": {"data": ["data"]}})
@@ -897,7 +898,28 @@ class Codebook(Tmp):
         self.assertLessEqual(len(seen), 5001)
         self.assertGreaterEqual(len(seen), 5000)
         self.assertEqual(warns, ["codebook: sources.data has more than 5000 files and folders; stopped walking after 5000"])
-        self.assertEqual(len(got), 1)  # a.csv was among the first 5000 and is still checked
+        # The file system's listing order decides whether a.csv is among the first 5000 entries;
+        # a CSV in a subfolder is never reached once the cap is hit.
+        expect = [d.resolve() / "a.csv"] if "a.csv" in seen[:5000] else []
+        self.assertEqual(got, expect)
+
+    def test_symlink_loop_csv_is_skipped(self):
+        d = self.tmp / "data"
+        d.mkdir(parents=True)
+        (d / "a.csv").write_text("k\n", encoding="utf-8")
+        (d / "loop.csv").write_text("k\n", encoding="utf-8")
+        mod = load_checker()
+        real = mod.Path.resolve
+
+        def resolve(p, *a, **k):
+            if p.name == "loop.csv":
+                raise RuntimeError("Symlink loop from " + str(p))  # what Python 3.9-3.12 raise
+            return real(p, *a, **k)
+        warns = []
+        with unittest.mock.patch.object(mod.Path, "resolve", resolve):
+            got = list(mod.walk_csvs(self.tmp, ["data"], warns))
+        self.assertEqual([p.name for p in got], ["a.csv"])
+        self.assertEqual(warns, [])
 
     def test_entry_cap_through_main_prints_the_warn(self):
         d = self.tmp / "data" / "big"
@@ -1217,6 +1239,27 @@ class Figures(Tmp):
         self.assertEqual([l for l in out if "has no entry" in l],
                          ["WARN  figures: main.tex:2: x.png has no entry in manifest.md"])
 
+    def test_graphics_in_an_input_file_resolve_against_the_main_file_folder(self):
+        self.project({"paper/main.tex": "\\input{sections/results}\n",
+                      "paper/sections/results.tex": "\\includegraphics{figures/f.pdf}\n", "figures/s.py": "1\n",
+                      "figures/manifest.md": MHEAD + self.row(output="paper/figures/f.pdf", inputs="-", rows="-")},
+                     {"tex": ["paper/main.tex"]})
+        self.assertEqual([l for l in self.figs()[1] if "has no entry" in l], [])
+
+    def test_unreadable_part_is_a_warn_not_a_traceback(self):
+        self.make(MHEAD + self.row(), "\\includegraphics{figures/f.pdf}\n")
+        mod = load_checker()
+        real = mod.Path.stat
+
+        def stat(p, *a, **k):
+            if p.name == "s.py":
+                raise PermissionError(13, "denied", str(p))
+            return real(p, *a, **k)
+        with unittest.mock.patch.object(mod.Path, "stat", stat):
+            warns, _, data = mod.figures_report(self.tmp.resolve(), "figures/manifest.md", [], "results.md")
+        self.assertEqual(warns, ["figures: figures/manifest.md:3: f: script figures/s.py cannot be read"])
+        self.assertEqual(data["entries"][0]["state"], "unchecked")
+
     def test_tex_in_subfolder_resolves_relative_to_its_folder(self):
         self.project({"paper/main.tex": "\\includegraphics{figures/f.pdf}\n", "figures/s.py": "1\n",
                       "figures/manifest.md": MHEAD + self.row(output="paper/figures/f.pdf", inputs="-", rows="-")},
@@ -1426,17 +1469,45 @@ class FiguresByteIdentity(Tmp):
                 ref = got
             self.assertEqual([g[:2] for g in got], [g[:2] for g in ref], cfg)
 
-    @unittest.skipUnless(shutil.which("git"), "needs git")
-    def test_same_as_the_previous_release_checker(self):
-        git = subprocess.run(["git", "show", "release/0.6.0:scripts/check_citations.py"], cwd=HERE,
-                             capture_output=True)
-        if git.returncode:
-            self.skipTest("release/0.6.0 is not available")
-        prev = self.tmp / "prev_checker.py"
-        prev.write_bytes(git.stdout)
+    # What the checker printed for this project before the figures manifest existed.
+    BEFORE_TEXT = [
+        "bib entries: 5 (bib/references_papers.bib, bib/references_web.bib)",
+        "tex files: main.tex, figures/d.tex",
+        "WARN  plan.md:10: https://example.org/other differs from the URL in lee2019agents",
+        "INFO  2 citations have no location yet (backlog):",
+        "       plan.md:6: lee2019agents",
+        "       verification.md:4: web2022doc",
+        "INFO  1 bib entries never cited: nguyen2021unused",
+        "FAIL  plan.md:7: unknown key [@ghost2000]",
+        "FAIL  plan.md:8: link without [@key]: https://docs.example.com/guide",
+        "FAIL  plan.md:9: https://arxiv.org/abs/2002.99999 does not match eprint of park2018arxiv (1801.00001)",
+        "FAIL  plan.md:11: \u2713 claim with no [@key] or verification.md pointer",
+        "RESULT: FAIL",
+    ]
+    BEFORE_JSON = {
+        "result": "FAIL",
+        "bibs": ["bib/references_papers.bib", "bib/references_web.bib"],
+        "bib_entries": 5,
+        "tex_files": ["main.tex", "figures/d.tex"],
+        "fails": ["plan.md:7: unknown key [@ghost2000]",
+                  "plan.md:8: link without [@key]: https://docs.example.com/guide",
+                  "plan.md:9: https://arxiv.org/abs/2002.99999 does not match eprint of park2018arxiv (1801.00001)",
+                  "plan.md:11: \u2713 claim with no [@key] or verification.md pointer"],
+        "warns": ["plan.md:10: https://example.org/other differs from the URL in lee2019agents"],
+        "no_location": ["plan.md:6: lee2019agents", "verification.md:4: web2022doc"],
+        "uncited": ["nguyen2021unused"],
+        "open_items": {"register": None, "items": [], "markers": []},
+    }
+
+    def test_same_as_the_checker_before_figures(self):
         root = self.build()
-        for extra in ((), ("--json",)):
-            self.assertEqual(run(prev, "--root", str(root), *extra)[:2], run(NEW, "--root", str(root), *extra)[:2])
+        code, out, err = run(NEW, "--root", str(root))
+        self.assertEqual((code, lines(out)), (1, self.BEFORE_TEXT))
+        code, out, err = run(NEW, "--root", str(root), "--json")
+        data = json.loads(out.decode("utf-8"))
+        data.pop("root")
+        self.assertEqual((code, data), (1, self.BEFORE_JSON))
+        self.assertEqual(list(data), list(self.BEFORE_JSON))
 
     def test_existing_old_checker_on_a_project_without_tex(self):
         root = self.build(tex=[])

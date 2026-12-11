@@ -109,8 +109,8 @@ FAIL, the exit code does not change; a malformed "figures_manifest" value is a F
     an entry whose files or rows changed since the stamp; and each figure in the tex
     that no entry lists as an output.
   - Figures in the tex: each \\includegraphics target (taken relative to the project
-    root and to the including file's folder; a target with no extension matches an
-    output without its extension), and each \\input or \\include whose file lies in the
+    root, to the main tex file's folder and to the including file's folder; a target
+    with no extension matches an output without its extension), and each \\input or \\include whose file lies in the
     manifest's folder or below (never when the manifest is in the project root).
     Targets built from a macro are skipped; \\graphicspath is not applied; figures
     inside \\iffalse still count.
@@ -383,7 +383,7 @@ def scan_tex(root, path, entries, state):
         if escaped(m.start()) or not target or "\\" in target or "#" in target:
             continue
         state["figures"].append({"file": rel, "line": line_of(m.start()), "kind": "graphics",
-                                 "target": target, "found": ""})
+                                 "target": target, "found": "", "main": state.get("main", "")})
 
     for m in TEX_CITE.finditer(text):
         if escaped(m.start()):
@@ -532,7 +532,7 @@ def read_codebook(root, rel):
         path.relative_to(root.resolve())
     except ValueError:
         return False, [], [f"codebook: {shown} is outside the project"]
-    except OSError:
+    except (OSError, RuntimeError):
         return False, [], [f"codebook: {shown} cannot be read"]
     if path.exists() and not path.is_file():
         return False, [], [f"codebook: {shown} is not a file"]
@@ -583,8 +583,10 @@ def walk_csvs(root, entries, warns):
 
     At most CB_MAX_CSV files are yielded and at most CB_MAX_ENTRIES folder entries are
     looked at in all; a folder is read lazily, so a huge folder is never listed in full.
-    Within a folder the files come by name, then the subfolders by name. Symlinked folders
-    are not followed, and a file that resolves outside the project is skipped."""
+    Within a folder the files come by name, then the subfolders by name; when the entry cap
+    cuts a folder short, which of its entries are looked at depends on the order the file
+    system lists them. Symlinked folders are not followed, and a file that resolves outside
+    the project, or into a symlink loop, is skipped."""
     base = root.resolve()
     seen, entry_count, csv_count = set(), 0, 0
 
@@ -595,7 +597,7 @@ def walk_csvs(root, entries, warns):
         try:
             r = p.resolve()
             r.relative_to(base)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop on Python < 3.13
             return None
         if r in seen:
             return None
@@ -613,7 +615,7 @@ def walk_csvs(root, entries, warns):
         except ValueError:
             warns.append(f"codebook: sources.data {safe(entry)} is outside the project; not read")
             continue
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         if not exists:
             continue  # already reported as not found
@@ -760,7 +762,7 @@ def fig_inside(root, rel):
         path.relative_to(root.resolve())
     except ValueError:
         return None, "outside"
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop on Python < 3.13
         return None, "unreadable"
     return path, None
 
@@ -846,10 +848,10 @@ def results_rows(root, rel):
     path, problem = fig_inside(root, rel)
     if problem == "outside":
         return "outside", {}, []
-    if problem or not path.is_file():
+    if problem:
         return "not a file", {}, []
     try:
-        if path.stat().st_size > FIG_MAX_FILE:
+        if not path.is_file() or path.stat().st_size > FIG_MAX_FILE:
             return "not a file", {}, []
         text = read_utf8(path)
     except OSError:
@@ -960,14 +962,17 @@ def figures_report(root, rel, figures, results_rel):
             parts = ([("script", e["script"])] if e["script"] else []) + [("input", i) for i in e["inputs"]]
             for kind, p in parts:
                 path, problem = fig_inside(root, p)
-                if problem == "outside":
-                    problems.append(f"{kind} {safe(p)} is outside the project; not read")
-                elif problem or not path.exists():
-                    problems.append(f"{kind} {safe(p)} not found")
-                elif not path.is_file():
-                    problems.append(f"{kind} {safe(p)} is a folder; name the files")
-                elif path.stat().st_size > FIG_MAX_FILE:
-                    problems.append(f"{kind} {safe(p)} is larger than 64 MiB; not stamped")
+                try:
+                    if problem == "outside":
+                        problems.append(f"{kind} {safe(p)} is outside the project; not read")
+                    elif problem or not path.exists():
+                        problems.append(f"{kind} {safe(p)} not found")
+                    elif not path.is_file():
+                        problems.append(f"{kind} {safe(p)} is a folder; name the files")
+                    elif path.stat().st_size > FIG_MAX_FILE:
+                        problems.append(f"{kind} {safe(p)} is larger than 64 MiB; not stamped")
+                except OSError:
+                    problems.append(f"{kind} {safe(p)} cannot be read")
             if e["rows"]:
                 if rstatus != "ok":
                     why = {"unset": 'rows are listed but "results" is not set',
@@ -1017,7 +1022,8 @@ def figures_report(root, rel, figures, results_rel):
             cands = {found, fig_key(fig_path(t))}
         else:
             here = posixpath.dirname(f["file"])
-            cands = {fig_key(fig_path(t)), fig_key(fig_path(posixpath.join(here, t)))}
+            cands = {fig_key(fig_path(t)), fig_key(fig_path(posixpath.join(here, t))),
+                     fig_key(fig_path(posixpath.join(f.get("main", ""), t)))}
         if not cands & outputs:
             warns.append(f"figures: {safe(f['file'])}:{f['line']}: {safe(f['target'])} has no entry in {shown}")
             data["uncovered"].append({"file": f["file"], "line": f["line"], "target": f["target"]})
@@ -1123,6 +1129,7 @@ def main(argv):
     for rel in cfg["tex"]:
         path = root / rel
         if path.is_file():
+            tex["main"] = posixpath.dirname(rel.replace("\\", "/"))  # LaTeX finds graphics from the main file's folder
             scan_tex(root, path, entries, tex)
         else:
             fails.append(f"{rel}: tex missing")

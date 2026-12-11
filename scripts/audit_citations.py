@@ -305,8 +305,10 @@ def comments_above(lines, i):
 
 
 def prose_words(text):
-    """The words of a span with cites, math, commands and non-prose commands removed."""
-    return re.findall(r"[^\W\d_]+", strip_tex(NON_PROSE.sub(" ", text)))
+    """The words of a span with cites, math, commands and non-prose commands removed. Math goes
+    first, so a display equation's \\begin and \\end are not stripped before it is recognised."""
+    t = MATH.sub(lambda m: m.group(0) if m.group(1) else " ", text)
+    return re.findall(r"[^\W\d_]+", strip_tex(NON_PROSE.sub(" ", t)))
 
 
 def note_uncited(lines, text, owners, a, b, last_keys, uncited):
@@ -1107,9 +1109,10 @@ def uncited_lines(uncited):
     extra = f"; {back} with a back-reference after a cite" if back else ""
     out = ["", f"## Uncited sentences, not audited ({len(items)}{extra})", "",
            "Listed for you to read; nothing here was checked against a source. \"Back-reference after a cite\" "
-           "means the sentence starts with a word such as \"this\", \"they\" or \"such\" after a cited sentence "
-           "in the same paragraph: check whether it states the source's claim (then cite it) or your own. "
-           "Write `% [own]` on a sentence's line to leave it out of later lists.", ""]
+           "means the sentence has a word such as \"this\", \"they\" or \"such\" in its first five words and "
+           "follows a cited sentence in the same paragraph: check whether it states the source's claim (then cite it) or your own. "
+           "Write `% [own]` on a sentence's line to leave it, and every other uncited sentence on that line, "
+           "out of later lists. Pieces of fewer than three words are not listed; a table's text is listed as raw LaTeX.", ""]
     if not items:
         out.append("None.")
     for u in items:
