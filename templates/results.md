@@ -1,6 +1,6 @@
 # Results
 
-Every number in the paper comes from this file. Add one row per number and give each a stable `id`. Format and rules: the `research-rules` skill, `references/results-format.md`.
+Every number in the paper comes from this file. Add one row per number and give each a stable `id`. Format and rules: the `research-rules` skill, `references/results-format.md`. In the tex, tag each number copied from a row: `% [results: <id>]`.
 
 <!-- Copy this block once per experiment and replace the example row. Delete the example before the first draft.
 

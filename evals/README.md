@@ -47,3 +47,9 @@ claude plugin eval . --scaffold --case figure-records-manifest --ablation none -
 ```
 
 A second run of this case, with a manifest that already holds a different `fig_flow` row and no figure files, tests the "ask before replacing" rule. It counts only if the run rendered the figure (`figures/fig_flow.pdf` exists afterwards) and its question names `fig_flow` or the existing row; a run that stops earlier is inconclusive, not a pass.
+
+`draft-section-number-tags` runs `/draft-section Results` on a synthetic paper whose config sets `"numbers": true`, whose results file has four rows and whose outline lets the Results section use three of them. Four graders read `main.tex` after the run: one each for tags that name `acc_ours`, `acc_base` and `lat_ours`, and one that fails if a tag starts with an id that is not in `results.md`. Whether the tagged lines hold the rows' values is checked by the checker, by hand, on the headless Windows route, where the graders do not run: scaffold the case with `bash fixture.sh` in an empty folder, then run `claude -p "/zotero-research:draft-section Results" --plugin-dir <plugin root> --allowedTools Read Edit Grep Glob "Bash(python *)" --max-budget-usd 1` there, and run `python scripts/check_citations.py --json` in the finished project. Grader 1 (at least three numbers from the results file in the Results section) passes when `numbers.tags` holds at least three distinct ids with `ok` true that sit on lines of the Results section. Grader 2 (each such number on a line covered by a tag naming its row) passes when no tag has `ok` false and `numbers.untagged_matched` has no entry on a Results-section line. The checker must also print no `numbers:` WARN. The case needs Edit and a shell, so under the runner it needs the sandbox described above (Linux or macOS):
+
+```
+claude plugin eval . --scaffold --case draft-section-number-tags --ablation none --allow-tools Edit "Bash(python *)" --max-cost-usd 1
+```

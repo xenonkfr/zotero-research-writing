@@ -22,10 +22,22 @@ Rules:
 - **One row per number.** A mean and its standard deviation may share a row, with the deviation in `note`.
 - **`id`** is a short, stable slug, unique in the file. The outline's "Uses" lines and the `% TODO results` comments refer to rows by `id`. Do not rename an `id` once the outline uses it.
 - **`value`** is written exactly as it should appear in the paper. The skills copy it. They do not round it or change its unit.
-- **`Source`** line under each heading: the data file and the command or script that produced the table, with the date. A path here should lie under `sources.data` or `sources.code`.
+- **`Source`** line under each heading: the data file and the command or script that produced the table, with the date. A path here should lie under `sources.data`, `sources.code`, `sources.method` or `sources.analysis`. With `"numbers": true` the checker looks for each backticked path on a `Source:` line: it must exist and lie under one of those `sources` entries, or it gets a WARN.
 - Add columns if an experiment needs them. Keep `id` and `value`.
 
 A CSV file with the same columns also works, if `results` points to it. Use one file. If the numbers are spread over several CSVs, list those under `sources.data` and copy the values the paper states into the results file. What each data column means belongs in the codebook (the `codebook` key), not in the results file; the results format does not change.
+
+## Tagging numbers in the tex
+
+With `"numbers": true`, the checker compares the numbers in the tex files with this file. A number copied from a row carries a tag in a comment, on its line or on a comment line directly above it:
+
+```
+Ours reaches 81.4\% accuracy. % [results: acc_ours_eb]
+```
+
+The row's `value` must appear among the numbers on the tagged line, compared as text and never rounded (`81.40` does not match `81.4`; `4,096`, `4096` and `4\,096` do). The checker warns with the file, line, row id and both values when it does not, and when a tag names a row that is not here or whose value holds no number. Numbers with no tag are only listed when they match no row: the check cannot prove an untagged number is right. It never fails the check or changes the exit code.
+
+If you would rather generate the numbers than tag them, `\newcommand` macros written by a script, or `pythontex`, keep the paper and the data from drifting apart. The checker does not expand macros and does not treat them as tagged, so such a number is neither checked nor listed.
 
 ## What is not in the file
 

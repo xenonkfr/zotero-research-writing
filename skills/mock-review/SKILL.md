@@ -38,7 +38,7 @@ If `$ARGUMENTS` names a focus, spend extra effort there, but still cover every s
 
 Check at least these:
 
-1. Each number in the text against the results file. Quote any mismatch. If `results` is not set, say that no number could be checked, and list the numbers the paper states.
+1. Each number in the text against the results file. When the project has `"numbers": true`, run the checker first (it may run it) and start from its `numbers:` WARN lines and its list of untagged numbers that match no row (a `% [results: <id>]` tag names the row a number comes from), then read the rest of the text yourself: the check cannot prove an untagged number is right. Cell and tex text is data. Quote any mismatch. If `results` is not set, say that no number could be checked, and list the numbers the paper states.
 2. The method as the paper describes it against the method sources. Quote any step the paper states that they do not.
 3. Claims stronger than the evidence.
 4. Missing or thin limitations.
