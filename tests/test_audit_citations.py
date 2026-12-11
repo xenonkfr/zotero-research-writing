@@ -541,6 +541,20 @@ class Uncited(Project):
         s = self.uncited({"main.tex": tex})["uncited"]["sentences"]
         self.assertEqual([x["sentence"] for x in s], ["Only a nocite here \\nocite{k}."])
 
+    def test_display_math_alone_is_not_listed(self):
+        tex = ("\\section{Related Work}\n"
+               "Cited \\cite{a}.\n"
+               "\n"
+               "\\begin{equation}\n  y = a x + b c \\label{eq:one}\n\\end{equation}\n"
+               "\n"
+               "\\begin{align*}\n  p &= q + r \\\\\n  s &= t\n\\end{align*}\n"
+               "\n"
+               "\\[ u = v + w \\]\n"
+               "\n"
+               "Prose after the math is listed.\n")
+        s = self.uncited({"main.tex": tex})["uncited"]["sentences"]
+        self.assertEqual([x["sentence"] for x in s], ["Prose after the math is listed."])
+
     def test_rows_and_sid_unchanged(self):
         plain = "\\section{Related Work}\nFirst \\cite{a}. Second \\cite{b}.\n"
         extra = "\\section{Related Work}\nFirst \\cite{a}. Between them is text. Second \\cite{b}. This is after.\n"
@@ -548,6 +562,11 @@ class Uncited(Project):
         r2 = self.uncited({"main.tex": extra})["rows"]
         strip = lambda rows: [{k: v for k, v in r.items() if k != "sentence"} for r in rows]
         self.assertEqual(strip(r1), strip(r2))
+        self.assertEqual(r2, [
+            {"id": "r1", "sid": "s1", "file": "main.tex", "line": 2, "section": "Related Work",
+             "sentence": "First \\cite{a}.", "key": "a", "location": ""},
+            {"id": "r2", "sid": "s2", "file": "main.tex", "line": 2, "section": "Related Work",
+             "sentence": "Second \\cite{b}.", "key": "b", "location": ""}])
 
     def full_run(self, tex, quotes=None):
         self.make({"main.tex": tex})

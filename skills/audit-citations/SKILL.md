@@ -1,6 +1,6 @@
 ---
 name: audit-citations
-description: Audits the cites in one section of the LaTeX paper (Related Work by default). Lists each cited sentence, reports bib entries with missing required fields or no row in the bib verification log (and, with --online, entries whose year, first author or title differ from their Crossref or arXiv record), has a restricted agent propose a supporting quote from each cited PDF's Zotero full text and name the parts of the sentence it does not cover, checks every quote and part with a script, and writes a Markdown report in audits/ that lists the cites with no supporting quote before the others.
+description: Audits the cites in one section of the LaTeX paper (Related Work by default). Lists each cited sentence, reports bib entries with missing required fields or no row in the bib verification log (and, with --online, entries whose year, first author or title differ from their Crossref or arXiv record), has a restricted agent propose a supporting quote from each cited PDF's Zotero full text and name the parts of the sentence it does not cover, checks every quote and part with a script, and writes a Markdown report in audits/ that lists the cites with no supporting quote before the others and lists the section's sentences without a cite, unchecked.
 argument-hint: "[--section <name>] [--text-dir <folder>] [--online]"
 disable-model-invocation: true
 allowed-tools:
