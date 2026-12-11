@@ -28,7 +28,7 @@ Build the figure named in `$ARGUMENTS`. Follow the `research-rules` skill and `$
 1. Read `research.config.json` and the `### Plotting plan` table under `## Paper outline` in the plan doc. Find the row for the figure_id. If there is none, tell the user to add it with `/outline` and stop.
 2. For a `plot`, check that `data_source` exists, and that it is the `results` file or lies under a path in `sources.data`. If it does not exist, stop and tell the user. If it is somewhere else, ask the user to add its folder to `sources.data` first. Do not make up values.
 3. For a plot, check matplotlib: `python -c "import matplotlib"`. If it fails, tell the user to run `pip install matplotlib` and stop. Check `pandas` only if the script needs it.
-4. Read the data. Note the columns, units and row count.
+4. Read the data. Note the columns, units and row count. If `codebook` is set, take each plotted column's meaning and unit from it. For a column it leaves undefined, ask the user before writing an axis label.
 
 ## 2. Write the code
 

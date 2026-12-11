@@ -115,6 +115,7 @@ It shows the old and new name and key, waits for your yes, edits only the `zoter
 | **Method** | `plan.md` section 5, plus any files in `sources.method` (design notes, a methods draft) | `plan`, `sources.method` | You | `/outline`, `/draft-section`, `/mock-review`, `/revise` |
 | **Results** (every number in the paper) | `results.md` | `results` | You, from your experiments | `/outline`, `/draft-section`, `/mock-review`, `/revise` |
 | Raw data, experiment logs | Your own folders, e.g. `data/` | `sources.data` | You | `/figure` (as a figure's `data_source`) |
+| **Data codebook** (what each data column means) | e.g. `data/codebook.md` | `codebook` | You | The checker (header rows of the `.csv` files under `sources.data`), `/draft-section`, `/mock-review`, `/revise`, `/figure` |
 | Experiment code | Your own folders, e.g. `code/` | `sources.code` | You | Named in the results file. Never run by the plugin |
 | Paper outline | `plan.md`, section "Paper outline" | fixed heading | `/outline` | `/draft-section`, `/figure`, `/mock-review` |
 | Paper source | `main.tex` and what it `\input`s | `tex` | `/draft-section`, `/revise`, `/format-check`, you | the checker, `/mock-review` |
@@ -137,6 +138,7 @@ A paper project's config, filled in:
   "bibs": ["bib/references_papers.bib", "bib/references_web.bib", "references.bib"],
   "tex": ["main.tex"],
   "results": "results.md",
+  "codebook": "data/codebook.md",
   "sources": {
     "method": ["notes/method.md"],
     "data": ["data/"],
@@ -164,6 +166,8 @@ Source: `data/accuracy.csv`, made by `python code/eval.py --split test` on 2026-
 A number that is not in this file does not go in the paper. The command leaves `% TODO results: ...` instead. Full format: `skills/research-rules/references/results-format.md`.
 
 The checker warns when `results` or a `sources` path is set but missing, so a moved folder shows up at once.
+
+**The codebook says what each data column means.** It is a Markdown table (`templates/codebook.md`) with `Column | Meaning | Unit | File | Source`, and `/research-init` creates an empty one when you name a data folder. With `codebook` set, the checker reads the codebook and only the first line (the header row) of each `.csv` file named in `sources.data` or under a `sources.data` folder. It never reads data rows, sends nothing anywhere, and warns about every column that has no row with a meaning (never a FAIL; at most 50 CSV files and 5,000 folder entries are looked at). Parquet, Excel, JSON and TSV data are not checked. The writing commands never explain a column that has no written meaning: they leave `% TODO results [OI-n]` and add a `needs-author` item.
 
 ## 5. Literature flow
 

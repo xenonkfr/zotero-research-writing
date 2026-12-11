@@ -24,6 +24,7 @@ Read `research.config.json` at the project root first. It names the files, the Z
 | the `tex` files (e.g. `main.tex`) | Optional. The paper source. The checker reads these too |
 | the `results` file (e.g. `results.md`) | Optional. The only source of numbers in the paper. Format: `references/results-format.md` |
 | the `sources` paths | Optional. `sources.method`: files that describe the method, read together with the plan's Method section. `sources.data` and `sources.code`: where figure data and experiment code live |
+| the `codebook` file | Optional. A table that says what each data column means (`templates/codebook.md`). The checker warns about `.csv` columns under `sources.data` that it does not define. A column with no written meaning is not interpreted in the paper |
 | `reviews/` | Optional. Mock reviews saved by `/mock-review` |
 | `worklog.md` | Optional. What each `/revise` round changed or declined |
 | `figures/` | Optional. Figure files and their plotting scripts |

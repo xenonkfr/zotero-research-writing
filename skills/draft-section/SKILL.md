@@ -33,7 +33,7 @@ The rules that matter most here:
 1. Read `research.config.json`: `plan`, `bibs`, `tex`, `results`, `sources`, `paper`, `zotero`.
 2. Find the section: grep `\section` in the `tex` files and in files they `\input`. If it is not there, ask the user where it goes.
 3. Read the `## Paper outline` entry for this section in the plan doc. If there is no outline, tell the user to run `/outline` first and stop.
-4. Read the results file if `results` is set and the file exists.
+4. Read the results file if `results` is set and the file exists. Also read the `codebook` file if `codebook` is set and the file exists, for every section (a Results or Discussion section reads data columns too). A data column the section would explain that has no meaning in the codebook or the method sources is not explained: follow the rule in `paper-writing.md` (`% TODO results [OI-n]`, a `needs-author` item).
 5. If the section describes the method or the setup: read the method sources: section 5 (Method) of the plan doc, and every file in `sources.method`. These are the only description of the method. If both are empty, say so.
 6. List the bib keys and the files in `figures/`.
 
