@@ -1,6 +1,6 @@
 {
   "name": "zotero-research",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Source-verified research and paper writing on top of Zotero: find research gaps, add papers to Zotero and BibTeX from fetched metadata, ingest checks into a plan, draft and revise LaTeX papers, and enforce [@key, location] citations in Markdown and .tex with a checker.",
   "author": {
     "name": "xenonkfr",

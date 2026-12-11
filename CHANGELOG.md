@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.0 (2026-12-10)
+
+Added
+
+- Open-items register. `open-items.md` holds one row per thing the paper still needs: a stable id (`OI-1`, ...), what would settle it, a state (`open`, `needs-author`, `needs-run`, `needs-decision`, `closed`) and the reviews that raised it. `/research-init` creates it; `/revise`, `/draft-section` and `/outline` create it when they first log an item. Format: `skills/research-rules/references/open-items-format.md`.
+- `/revise` links each review point to an open item. Its plan table has an `OI` column. A point that repeats an open item is added to that row and is not logged again; a new request gets the next id; a point that only resembles an item is logged as new and marked `near OI-n`. The worklog names the id. Claude does the matching: check it in the plan table.
+- Checker: `% TODO method [OI-n]: ...` and `% TODO results [OI-n]: ...` markers. In a project with a register it lists the markers and counts the open items, and it warns about a marker whose id is missing from the register or closed, a duplicate id and an unknown state. These are WARN lines: they never fail the check or block a commit. `--json` has an `open_items` field. New optional key `open_items` in `research.config.json` (default `open-items.md`; `""` or `false` turns it off).
+- An eval case, `revise-links-open-items`. It needs a sandboxed shell, so it runs on Linux or macOS.
+
+Changed
+
+- Requests the paper cannot meet yet are logged in `open-items.md`, not in `decisions.md`. `decisions.md` gets a row only for a decision, and the row names the item's id.
+- `/check-citations` reports the open-item warnings and does not edit the tex or the register for them.
+- `/revise`, `/draft-section` and `/outline` check an existing register before their first edit to it, and do not edit one the checker calls unreadable. `/revise` also checks that the register file, at its configured path, has no uncommitted changes.
+- `/draft-section` writes its `% TODO method` and `% TODO results` markers with the item's id.
+- Without a register and without `[OI-n]` markers the checker prints what it printed before.
+- `/audit-citations`: the citation-auditor agent now reads the paper's text in slices of 400 lines (using Grep only for text past 3,200 lines), quotes only lines it was shown as the file's own lines, and returns `null` only after every slice came back as such. A long paper that one Read cannot show whole is less likely to end in a false `no supporting quote found`. When the agent could not read part of the text, it keeps the quotes it found and says so; the command then marks that paper's rows without a quote as `not read: check by hand` in the list it shows you (the report file still lists them under `no supporting quote found`).
+- New eval case `audit-citations-long`: one long synthetic paper whose only supporting passage, worded differently from the sentence, sits near its end.
+
 ## 0.5.0 (2026-12-10)
 
 Changed
