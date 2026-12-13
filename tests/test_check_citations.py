@@ -1569,5 +1569,627 @@ class FiguresDocs(unittest.TestCase):
         self.assertIn("## 6. Report", fig)
 
 
+
+RES = """# Results
+
+Source: `data/runs.csv`, made by `python -I code/make.py --split test` on 2026-01-01.
+
+| id | arm | metric | value | unit |
+| --- | --- | --- | --- | --- |
+| acc_ours | A | accuracy | 81.4 | % |
+| acc_base | B | accuracy | 77.9 | % |
+| runs | A | runs | 29/50 | runs |
+| big | A | items | 10,000 | items |
+"""
+
+
+class NumbersBase(Tmp):
+    """A temp project with "numbers" on, a results file, a data file and a code file."""
+
+    def numbers(self, tex, results=RES, cfg=None, files=None, json_out=False):
+        cfg = {"tex": ["main.tex"], "results": "results.md", "numbers": True,
+               "sources": {"data": ["data"], "code": ["code"]}, **(cfg or {})}
+        self.project({"main.tex": tex, "results.md": results, "data/runs.csv": "a\n1\n", "code/make.py": "x = 1\n",
+                      **(files or {})}, cfg)
+        code, out, err = run(NEW, "--root", str(self.tmp), *(("--json",) if json_out else ()))
+        self.assertNotIn(b"Traceback", err)
+        if json_out:
+            return code, json.loads(out.decode("utf-8"))
+        return code, lines(out)
+
+    def numwarns(self, out):
+        return [l for l in out if l.startswith("WARN  numbers:")]
+
+
+def toks(text):
+    mod = load_checker()
+    return mod.number_tokens(mod.strip_skipped(text))
+
+
+class NumbersTokens(unittest.TestCase):
+    def test_percent_and_ampersand_and_row_end(self):
+        self.assertEqual(toks(r"81.4\%"), ["81.4"])
+        self.assertEqual(toks("81.4%"), ["81.4"])
+        self.assertEqual(toks(r"& 81.4\\"), ["81.4"])
+        self.assertEqual(toks(r"81.4\,\%"), ["81.4"])
+        self.assertEqual(toks("81.4~ms"), ["81.4"])
+
+    def test_thousands(self):
+        for s in (r"10{,}000", r"10\,000", "10,000", "10000"):
+            self.assertEqual(toks(s), ["10000"], s)
+        self.assertEqual(toks("1,2"), ["1", "2"])
+
+    def test_minus_signs(self):
+        for s in ("$-$6", "\u22126", "-6", r"$\text{-}$6", "$-6$", "--6"):
+            self.assertEqual(toks(s), ["-6"], s)
+        self.assertEqual(toks("5--10"), ["5", "10"])
+        self.assertEqual(toks("5-10"), ["5", "10"])
+        self.assertEqual(toks("5\u201310"), ["5", "10"])
+
+    def test_fraction_and_siunitx(self):
+        self.assertEqual(toks("29/50"), ["29", "50"])
+        self.assertEqual(toks(r"\num{0.5}"), ["0.5"])
+        self.assertEqual(toks(r"\SI{3}{\giga\byte}"), ["3"])
+        self.assertEqual(toks(r"\SI[round-mode=none]{3}[\$]{\giga\byte}"), ["3"])
+        self.assertEqual(toks(r"\qty{4}{\second}"), ["4"])
+
+    def test_asymmetric_error_bars_keep_the_main_value(self):
+        for s in (r"$81.4^{+0.3}_{-0.2}$", r"81.4_{-0.2}^{+0.3}", r"$81.4^{+0.3}_{$-$0.2}$", r"81.4^{ +0.3 }_{ -0.2 }"):
+            self.assertEqual(toks(s), ["81.4"], s)
+        self.assertEqual(toks(r"$81.4^{+0.3}_{-0.2}$ and 5"), ["81.4", "5"])
+        self.assertEqual(toks(r"10^{-3}"), [])
+
+    def test_separators(self):
+        self.assertEqual(toks(r"$81.4\pm0.3$"), ["81.4", "0.3"])
+        self.assertEqual(toks(r"3\times"), ["3"])
+        self.assertEqual(toks(r"50\,runs"), ["50"])
+        self.assertEqual(toks(r"5\;6\!7"), ["5", "6", "7"])
+
+    def test_text_not_value(self):
+        self.assertNotEqual(toks("81.40"), toks("81.4"))
+        self.assertEqual(toks("81.40"), ["81.40"])
+
+    def test_nothing_reported_from_these(self):
+        for s in (r"\label{sec:9}", r"\ref{fig:7}", r"\eqref{eq:3}", r"\cite{a2020}", r"\citep[p. 4]{a2020}",
+                  r"\includegraphics[width=0.5\textwidth]{f3.png}", r"\usepackage[utf8]{inputenc}",
+                  r"\documentclass[11pt]{article}", r"\vspace{2em}", r"\vspace*{3pt}", r"\cmidrule(lr){2-4}",
+                  r"\cmidrule{2-4}", r"\setlength{\parindent}{3pt}", r"\input{part2}", r"\begin{tabular}{ll}",
+                  r"\begin{minipage}{0.5\textwidth}", r"\end{table2}", r"\url{http://x.org/3}",
+                  r"\hspace{1.5cm}", r"\resizebox{0.9\linewidth}{!}{x}", r"\rule{0.4pt}{2pt}",
+                  "3pt", "0.5em", "2cm", r"0.5\linewidth", r"0.9\textwidth", r"2\columnwidth", r"1\textheight",
+                  r"1.5\baselineskip", "H100", "GPT-4", "x_1", "x^2", "2nd", "3.13.1", r"$x_{12}$", r"$y^{3}$",
+                  r"\foo2", "x86"):
+            self.assertEqual(toks(s), [], s)
+
+    def test_first_argument_only_commands(self):
+        self.assertEqual(toks(r"\multicolumn{2}{c}{81.4}"), ["81.4"])
+        self.assertEqual(toks(r"\multirow[t]{2}{*}{7}"), ["7"])
+        self.assertEqual(toks(r"\href{http://x/2}{ok 5}"), ["5"])
+        self.assertEqual(toks(r"7 \\[2pt] 8"), ["7", "8"])
+
+    def test_lengths_do_not_hide_neighbours(self):
+        self.assertEqual(toks(r"\hspace{3pt} 81.4 \vspace{2em} 5"), ["81.4", "5"])
+
+    def test_ordinary_text(self):
+        self.assertEqual(toks("We ran 3 seeds in 2026 (see Table 2)."), ["3", "2026", "2"])
+        self.assertEqual(toks(r"\textbf{81.4} & \textit{.5}"), ["81.4", ".5"])
+
+
+class NumbersTex(NumbersBase):
+    def test_tag_on_the_same_line(self):
+        code, out = self.numbers("Ours reaches 81.4\\% accuracy. % [results: acc_ours]\n")
+        self.assertEqual((code, self.numwarns(out)), (0, []))
+
+    def test_mismatch_names_file_line_id_and_both_values(self):
+        code, out = self.numbers("a\nOurs reaches 82.1\\% over 5 seeds. % [results: acc_ours]\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.numwarns(out),
+                         ["WARN  numbers: main.tex:2: tag acc_ours expects 81.4; the line has 82.1, 5"])
+
+    def test_the_line_shows_at_most_five_numbers(self):
+        code, out = self.numbers("1 2 3 4 5 6 7 % [results: acc_ours]\n")
+        self.assertEqual(self.numwarns(out), ["WARN  numbers: main.tex:1: tag acc_ours expects 81.4; the line has "
+                                              "1, 2, 3, 4, 5, ..."])
+
+    def test_tag_in_the_comment_block_above(self):
+        tex = "% a note\n% [results: acc_ours]\n% more\nOurs reaches 81.4 here.\n"
+        self.assertEqual(self.numwarns(self.numbers(tex)[1]), [])
+        tex = "% [results: acc_ours]\nOurs reaches 82.4 here.\n"
+        self.assertEqual(len(self.numwarns(self.numbers(tex)[1])), 1)
+
+    def test_tag_before_a_blank_line_or_at_the_end_covers_nothing(self):
+        for tex in ("% [results: acc_ours]\n\nOurs 81.4.\n", "Ours 81.4.\n% [results: acc_ours]\n"):
+            w = self.numwarns(self.numbers(tex)[1])
+            self.assertEqual(len(w), 1, tex)
+            self.assertIn("tag acc_ours covers no line", w[0])
+
+    def test_two_ids_in_one_tag(self):
+        tex = "Ours 81.4 and base 77.9. % [results: acc_ours, acc_base]\n"
+        self.assertEqual(self.numwarns(self.numbers(tex)[1]), [])
+        tex = "Ours 81.4 and base 77.0. % [results: acc_ours, acc_base]\n"
+        w = self.numwarns(self.numbers(tex)[1])
+        self.assertEqual(len(w), 1)
+        self.assertIn("tag acc_base expects 77.9", w[0])
+
+    def test_tag_beside_a_citation_location(self):
+        tex = "Ours 81.4 \\cite{a} % [@a, Table 2] [results: acc_ours]\n"
+        code, out = self.numbers(tex)
+        self.assertEqual((code, self.numwarns(out)), (0, []))
+        self.assertIn("INFO  0 citations have no location yet (backlog):", out)
+
+    def test_tag_after_a_todo_comment_on_the_same_line(self):
+        tex = "Ours 82.4 % TODO results [OI-1]: check % [results: acc_ours]\n"
+        code, out = self.numbers(tex, files={"open-items.md": "| ID | State |\n| --- | --- |\n| OI-1 | open |\n"})
+        self.assertEqual(len(self.numwarns(out)), 1)
+
+    def test_tag_is_case_insensitive_and_spaced(self):
+        tex = "Ours 81.4 % [ Results : acc_ours ]\n"
+        self.assertEqual(self.numwarns(self.numbers(tex)[1]), [])
+
+    def test_unknown_id_and_non_numeric_value(self):
+        res = RES + "| na | A | m | n/a | x |\n"
+        tex = "Ours 5 % [results: ghost]\nBase 5 % [results: na]\n"
+        w = self.numwarns(self.numbers(tex, results=res)[1])
+        self.assertEqual(w, ["WARN  numbers: main.tex:1: tag names ghost, which is not in results.md",
+                             'WARN  numbers: main.tex:2: tag names na, whose value "n/a" holds no number'])
+
+    def test_preamble_and_after_end_are_skipped(self):
+        tex = ("\\documentclass[12pt]{article}\n\\usepackage{geometry}\n\\setlength{\\parindent}{3pt}\n"
+               "\\newcommand{\\n}{12345}\n\\begin{document}\nBody 4242.\n\\end{document}\n99999\n")
+        code, out = self.numbers(tex)
+        text = "\n".join(out)
+        self.assertIn("main.tex:6: 4242", text)
+        for s in ("12345", "99999", "12pt"):
+            self.assertNotIn(s, text)
+
+    def test_a_file_input_from_the_preamble_is_skipped(self):
+        files = {"pre.tex": "\\newcommand{\\n}{12345}\n", "sec.tex": "Section 777.\n"}
+        tex = "\\documentclass{article}\n\\input{pre}\n\\begin{document}\n\\input{sec}\n\\end{document}\n"
+        code, out = self.numbers(tex, files=files)
+        text = "\n".join(out)
+        self.assertIn("sec.tex:1: 777", text)
+        self.assertNotIn("12345", text)
+
+    def test_a_section_file_without_begin_document_is_scanned_whole(self):
+        code, out = self.numbers("\\section{Results}\nWe ran 4242 trials.\n")
+        self.assertIn("main.tex:2: 4242", "\n".join(out))
+
+    def test_verbatim_like_environments_are_skipped(self):
+        tex = ("\\begin{verbatim}\n111\n\\end{verbatim}\n\\begin{lstlisting}[language=Python]\nx = 222\n"
+               "\\end{lstlisting}\n\\begin{comment}\n333\n\\end{comment}\nreal 444\n")
+        out = "\n".join(self.numbers(tex)[1])
+        self.assertIn("main.tex:10: 444", out)
+        for s in ("111", "222", "333"):
+            self.assertNotIn(s, out)
+
+    def test_comments_are_not_numbers(self):
+        out = "\n".join(self.numbers("text % 555 here\n")[1])
+        self.assertNotIn("555", out)
+
+    def test_multi_row_table_lines(self):
+        tex = ("\\begin{tabular}{lcc}\n\\toprule\nMethod & Acc & n \\\\\n\\cmidrule(lr){2-3}\n"
+               "Ours & 81.4\\\\ % [results: acc_ours]\nBase & $77.9\\pm0.8$ \\\\ % [results: acc_base]\n"
+               "\\bottomrule\n\\end{tabular}\n")
+        code, out = self.numbers(tex)
+        self.assertEqual(self.numwarns(out), [])
+        self.assertIn("0.8", "\n".join(out))
+
+
+class NumbersResults(NumbersBase):
+    def values(self, text, name="results.md"):
+        self.project({name: text})
+        return load_checker().results_values(self.tmp, name)
+
+    def test_column_order_and_extra_columns(self):
+        r = self.values("| arm | value | note | id |\n| - | - | - | - |\n| A | 81.4 | mean | acc |\n")
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["values"]["acc"], {"value": "81.4", "tokens": ["81.4"], "line": 3})
+        self.assertEqual(r["warns"], [])
+
+    def test_csv_bom_and_crlf(self):
+        text = "\ufeffid,value,arm\r\nacc,81.4,A\r\nrate,\"1,000\",B\r\n"
+        self.project({})
+        (self.tmp / "r.csv").write_bytes(text.encode("utf-8"))
+        r = load_checker().results_values(self.tmp, "r.csv")
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["values"]["acc"]["tokens"], ["81.4"])
+        self.assertEqual(r["values"]["rate"]["tokens"], ["1000"])
+        self.assertEqual(r["sources"], [])
+        (self.tmp / "m.md").write_bytes("\ufeff| id | value |\r\n| --- | --- |\r\n| acc | 5 |\r\n".encode("utf-8"))
+        md = load_checker().results_values(self.tmp, "m.md")
+        self.assertEqual(md["values"]["acc"]["tokens"], ["5"])
+
+    def test_duplicate_id_keeps_the_first(self):
+        r = self.values("| id | value |\n| - | - |\n| a | 1 |\n| a | 2 |\n")
+        self.assertEqual(r["values"]["a"]["value"], "1")
+        self.assertEqual(r["dups"], [("a", 3, 4)])
+
+    def test_empty_value_and_no_value_column(self):
+        r = self.values("| id | value |\n| - | - |\n| a |  |\n\n| id | other |\n| - | - |\n| b | 1 |\n")
+        self.assertEqual(r["warns"], ["numbers: results.md:3: row a has an empty value",
+                                      "numbers: results.md:5: the table has an id column but no value column"])
+        self.assertNotIn("b", r["values"])
+
+    def test_source_lines(self):
+        r = self.values("<!--\nSource: `no`\n-->\nSource: `data/a.csv`, by `python x.py`\n**Source:** `b/c.csv`\n"
+                        "Not a Source: `d.csv`\n| id | value |\n| - | - |\n| a | 1 |\n")
+        self.assertEqual(r["sources"], [{"line": 4, "spans": ["data/a.csv", "python x.py"]},
+                                        {"line": 5, "spans": ["b/c.csv"]}])
+
+    def test_unusable_files(self):
+        mod = load_checker()
+        self.project({"f.md": "| id | value |\n| - | - |\n| a | 1 |\n", "plain.md": "no table\n"})
+        (self.tmp / "dir").mkdir()
+        (self.tmp / "bad.md").write_bytes(b"\xff\xfe\x00bad")
+        status = {rel: mod.results_values(self.tmp, rel)["status"]
+                  for rel in ("", "missing.md", "dir", "../x.md", "C:/x.md", "//h/s/x.md", "bad.md", "plain.md", "f.md")}
+        self.assertEqual(status, {"": "unset", "missing.md": "not found", "dir": "folder", "../x.md": "outside",
+                                  "C:/x.md": "outside", "//h/s/x.md": "outside", "bad.md": "not a file",
+                                  "plain.md": "no id column", "f.md": "ok"})
+
+    def test_too_big_is_not_a_file(self):
+        mod = load_checker()
+        self.project({"f.md": "| id | value |\n| - | - |\n| a | 1 |\n"})
+        with unittest.mock.patch.object(mod, "FIG_MAX_FILE", 5):
+            self.assertEqual(mod.results_values(self.tmp, "f.md")["status"], "not a file")
+
+    def test_results_rows_is_unchanged(self):
+        mod = load_checker()
+        self.project({"f.md": "| arm | id | value |\n| - | - | - |\n| A | a | 1 |\n| B | a | 2 |\n| B | b | 3 |\n"})
+        self.assertEqual(mod.results_rows(self.tmp, "f.md"),
+                         ("ok", {"a": ["A", "a", "1"], "b": ["B", "b", "3"]},
+                          ["figures: f.md: duplicate row id a (the first one is used)"]))
+
+    def test_each_case_gives_exactly_one_warn_and_no_traceback(self):
+        cases = {"folder": ("numbers: results.md is a folder; numbers not checked", None),
+                 "bad": ("numbers: results.md is not UTF-8 or over 64 MiB; numbers not checked", b"\xff\xfe\x00"),
+                 "noid": ("numbers: results.md has no table with an id column; numbers not checked", b"nothing\n")}
+        for name, (want, data) in cases.items():
+            self.tmp = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+            self.project({"main.tex": "x 5\n"}, {"tex": ["main.tex"], "results": "results.md", "numbers": True})
+            if data is None:
+                (self.tmp / "results.md").mkdir()
+            else:
+                (self.tmp / "results.md").write_bytes(data)
+            code, out, err = run(NEW, "--root", str(self.tmp))
+            self.assertNotIn(b"Traceback", err)
+            self.assertEqual(code, 0, name)
+            self.assertEqual([l for l in lines(out) if "numbers" in l and l.startswith("WARN")], ["WARN  " + want], name)
+
+    def test_untouched_template_gives_no_warn(self):
+        tpl = (Path(__file__).resolve().parent.parent / "templates" / "results.md").read_text(encoding="utf-8")
+        code, out = self.numbers("x 5\n", results=tpl)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.numwarns(out), [])
+        self.assertIn("INFO  numbers: 1 in the tex; not compared with the results file", out)
+        code, out = self.numbers("x 5 % [results: a]\n", results=tpl)
+        self.assertEqual(self.numwarns(out), ["WARN  numbers: results.md has no rows yet (its only table is commented out); numbers not checked"])
+
+    def test_outside_and_unset_and_missing(self):
+        for results, want in (("../r.md", "numbers: ../r.md is outside the project; numbers not checked"),
+                              ("", 'numbers: the "results" key is not set; numbers not checked')):
+            self.tmp = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+            self.project({"main.tex": "x 5\n"}, {"tex": ["main.tex"], "results": results, "numbers": True})
+            out = lines(run(NEW, "--root", str(self.tmp))[1])
+            self.assertEqual([l for l in out if l.startswith("WARN  numbers")], ["WARN  " + want])
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.project({"main.tex": "x 5 % [results: a]\n"}, {"tex": ["main.tex"], "results": "nope.md", "numbers": True})
+        out = lines(run(NEW, "--root", str(self.tmp))[1])
+        self.assertEqual([l for l in out if l.startswith("WARN")], ["WARN  results: nope.md not found"])
+        self.assertIn("INFO  numbers: results file not found; tags not checked; 1 in the tex", out)
+
+    def test_duplicates_and_empty_values_one_warn_each(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n| a | 2 |\n| e |  |\n"
+        code, out = self.numbers("x\n", results=res)
+        self.assertEqual(self.numwarns(out), ["WARN  numbers: results.md:4: duplicate row id a (first on line 3)",
+                                              "WARN  numbers: results.md:5: row e has an empty value"])
+
+    def test_figures_duplicate_is_not_reported_twice(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n| a | 2 |\n"
+        manifest = ("| figure_id | output | script | stamp | rows |\n| - | - | - | - | - |\n"
+                    "| f1 | f.png | code/make.py | - | a |\n")
+        code, out = self.numbers("x\n", results=res, files={"figures/manifest.md": manifest})
+        self.assertEqual([l for l in out if "duplicate row id" in l],
+                         ["WARN  figures: results.md: duplicate row id a (the first one is used)"])
+
+    def test_crlf_results_file_reads_normally(self):
+        self.project({"main.tex": "Ours 81.4 % [results: acc_ours]\n", "data/runs.csv": "a\n", "code/make.py": "x\n"},
+                     {"tex": ["main.tex"], "results": "results.md", "numbers": True,
+                      "sources": {"data": ["data"], "code": ["code"]}})
+        (self.tmp / "results.md").write_bytes(RES.replace("\n", "\r\n").encode("utf-8"))
+        out = lines(run(NEW, "--root", str(self.tmp))[1])
+        self.assertEqual(self.numwarns(out), [])
+
+
+class NumbersReport(NumbersBase):
+    def test_a_match_gives_no_warn_and_a_mismatch_one(self):
+        self.assertEqual(self.numwarns(self.numbers("81.4 % [results: acc_ours]\n")[1]), [])
+        self.assertEqual(len(self.numwarns(self.numbers("81.5 % [results: acc_ours]\n")[1])), 1)
+
+    def test_summary_and_untagged_lists(self):
+        tex = "Ours 81.4 % [results: acc_ours]\nBase 77.9 over 4096 runs in 2026.\nTotal 31 items.\n"
+        code, out = self.numbers(tex)
+        self.assertIn("INFO  numbers: 5 in the tex; 1 tagged (0 do not match), 1 untagged match a results value, "
+                      "3 match none:", out)
+        self.assertIn("       main.tex:2: 4096, 2026", out)
+        self.assertIn("       main.tex:3: 31", out)
+
+    def test_untagged_matches_are_only_counted(self):
+        code, out = self.numbers("Base 77.9 here.\n")
+        self.assertIn("INFO  numbers: 1 in the tex; 0 tagged (0 do not match), 1 untagged match a results value, "
+                      "0 match none", out)
+        self.assertFalse([l for l in out if l.startswith("       main.tex")])
+
+    def test_the_list_stops_at_200_lines(self):
+        tex = "".join(f"item {1000 + i}\n" for i in range(205))
+        code, out = self.numbers(tex)
+        self.assertEqual(len([l for l in out if l.startswith("       main.tex:")]), 200)
+        self.assertIn("       ... and 5 more", out)
+
+    def test_source_problems(self):
+        res = ("| id | value |\n| - | - |\n| a | 1 |\n\n"
+               "Source: `data/runs.csv`, made by `python -I code/make.py --split test`\n"
+               "Source: `data/missing.csv`\nSource: `notes/x.md`\nSource: `../out.csv`\n"
+               "Source: `C:/x.csv`, `\\\\host\\share\\x.csv`\nSource: `https://example.org/a.csv`\n")
+        code, out = self.numbers("x\n", results=res, files={"notes/x.md": "n\n"})
+        self.assertEqual(code, 0)
+        self.assertEqual(self.numwarns(out), [
+            "WARN  numbers: results.md:6: Source path data/missing.csv not found",
+            "WARN  numbers: results.md:7: Source path notes/x.md is not under a sources folder "
+            "(data, analysis, code or method)",
+            "WARN  numbers: results.md:8: Source path ../out.csv is outside the project",
+            "WARN  numbers: results.md:9: Source path C:/x.csv is outside the project",
+            "WARN  numbers: results.md:9: Source path //host/share/x.csv is outside the project"])
+
+    def test_a_path_under_sources_method_passes(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `docs/m.docx`, Section V.\n"
+        code, out = self.numbers("x\n", results=res, files={"docs/m.docx": "x"},
+                                 cfg={"sources": {"method": ["docs/m.docx"], "data": []}})
+        self.assertEqual(self.numwarns(out), [])
+        code, out = self.numbers("x\n", results=res, files={"docs/m.docx": "x"},
+                                 cfg={"sources": {"analysis": ["docs/"]}})
+        self.assertEqual(self.numwarns(out), [])
+
+    def test_a_missing_source_with_no_sources_entry_gives_one_warn(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `elsewhere/x.csv`\n"
+        code, out = self.numbers("x\n", results=res)
+        self.assertEqual(self.numwarns(out), ["WARN  numbers: results.md:5: Source path elsewhere/x.csv not found"])
+
+    def test_an_http_sources_entry_is_ignored(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `a/x.csv`\n"
+        code, out = self.numbers("x\n", results=res, files={"a/x.csv": "x"},
+                                 cfg={"sources": {"code": ["https://github.com/a/b", "https://a"]}})
+        self.assertEqual(len(self.numwarns(out)), 1)
+        self.assertIn("not under a sources folder", self.numwarns(out)[0])
+
+    def test_source_problem_makes_no_filesystem_call_for_rooted_paths(self):
+        mod = load_checker()
+        boom = unittest.mock.Mock(side_effect=AssertionError("filesystem call"))
+        with unittest.mock.patch.object(Path, "exists", boom), unittest.mock.patch.object(Path, "stat", boom), \
+                unittest.mock.patch.object(Path, "is_file", boom), unittest.mock.patch.object(Path, "resolve", boom):
+            for p in ("//host/share/x.csv", "\\\\host\\share\\x.csv", "/etc/x", "C:/x", "C:x"):
+                got = mod.source_problem(Path("/proj"), p, {"data": ["data"]})
+                self.assertEqual(got, f"Source path {mod.safe(p)} is outside the project", p)
+
+    def test_source_problem_cases(self):
+        mod = load_checker()
+        self.project({"data/a.csv": "x", "other/b.csv": "x"})
+        src = {"data": ["data", "./extra/"]}
+        self.assertIsNone(mod.source_problem(self.tmp, "data/a.csv", src))
+        self.assertIsNone(mod.source_problem(self.tmp, "data/../data/a.csv", src))
+        self.assertIn("not under a sources folder", mod.source_problem(self.tmp, "other/b.csv", src))
+        self.assertIn("not found", mod.source_problem(self.tmp, "data/zz.csv", src))
+        self.assertIn("outside", mod.source_problem(self.tmp, "../a.csv", src))
+
+    def test_numbers_never_change_the_exit_code(self):
+        for strict in (False, True):
+            code, out = self.numbers("81.5 % [results: acc_ours]\nunknown 4242 % [results: ghost]\n",
+                                     cfg={"strict": strict})
+            self.assertEqual(code, 0, strict)
+            self.assertTrue(self.numwarns(out))
+            self.assertEqual(out[-1], "RESULT: PASS")
+
+    def test_every_printed_value_is_made_safe(self):
+        res = "| id | value |\n| - | - |\n| bad\x07id | x\x07y |\n"
+        code, out = self.numbers("5 % [results: bad\x07id]\n", results=res)
+        self.assertFalse([l for l in out if "\x07" in l])
+
+    def test_json_object(self):
+        code, data = self.numbers("Ours 81.4 % [results: acc_ours]\nOdd 9999.\nBase 77.9\n", json_out=True)
+        n = data["numbers"]
+        self.assertEqual(sorted(n), ["results", "sources", "tags", "unmatched", "untagged_matched"])
+        self.assertEqual(n["results"], {"path": "results.md", "status": "ok"})
+        self.assertEqual(n["tags"], [{"file": "main.tex", "line": 1, "id": "acc_ours", "covers": 1,
+                                      "expected": "81.4", "ok": True}])
+        self.assertEqual(n["unmatched"], [{"file": "main.tex", "line": 2, "tokens": ["9999"]}])
+        self.assertEqual(n["untagged_matched"], [{"file": "main.tex", "line": 3, "tokens": ["77.9"]}])
+        self.assertEqual([(s["path"], s["problem"]) for s in n["sources"]],
+                         [("data/runs.csv", None), ("code/make.py", None)])
+
+
+class NumbersFixes(NumbersBase):
+    def test_source_line_with_options_and_dotted_names_is_clean(self):
+        for cmd in ("python code/make.py --lr 0.001", "python3.11 code/make.py",
+                    "python -m torch.distributed.run code/make.py"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{cmd}`\n"
+            code, out = self.numbers("x\n", results=res)
+            self.assertEqual(self.numwarns(out), [], cmd)
+
+    def test_source_path_with_a_space_is_one_path(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/run 1.csv`\n"
+        code, out = self.numbers("x\n", results=res, files={"data/run 1.csv": "a\n"})
+        self.assertEqual(self.numwarns(out), [])
+
+    def test_source_commands_without_options_are_read_word_by_word(self):
+        for cmd in ("uv run code/make.py", "torchrun code/make.py", "poetry run python code/make.py",
+                    "CUDA_VISIBLE_DEVICES=0 python code/make.py", "make data/runs.csv", "perl code/make.py",
+                    "./code/make.py data/runs.csv"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{cmd}`\n"
+            code, out = self.numbers("x\n", results=res)
+            self.assertEqual(self.numwarns(out), [], cmd)
+            code, out = self.numbers("x\n", results=res.replace("make.py", "gone.py").replace("make data/runs", "make data/gone"))
+            self.assertEqual(len(self.numwarns(out)), 1, cmd)
+            self.assertRegex(self.numwarns(out)[0], r"gone\.\w+ not found$")
+
+    def test_a_missing_or_outside_source_path_with_a_space_still_warns(self):
+        for path in ("data/run 2.csv", "../out side.csv", "C:/my data/x.csv"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `{path}`\n"
+            code, out = self.numbers("x\n", results=res)
+            self.assertTrue(self.numwarns(out), path)
+        mod = load_checker()
+        boom = unittest.mock.Mock(side_effect=AssertionError("filesystem call"))
+        with unittest.mock.patch.object(Path, "exists", boom), unittest.mock.patch.object(Path, "resolve", boom):
+            mod.source_paths(Path("/proj"), ["\\\\host\\share\\a b.csv", "C:/my data/x.csv"])
+
+    def test_commented_out_rows_are_not_read(self):
+        res = ("<!--\n| id | value |\n| - | - |\n| acc_ours | 81.4 |\n-->\n"
+               "| id | value |\n| - | - |\n| acc_ours | 82.0 |\n")
+        code, out = self.numbers("Ours 82.0 % [results: acc_ours]\n", results=res)
+        self.assertEqual(self.numwarns(out), [])
+        res = "<!-- | id | value |\n| - | - |\n| acc_ours | 81.4 | -->\n"
+        code, out = self.numbers("Ours 81.4 % [results: acc_ours]\n", results=res)
+        self.assertTrue(self.numwarns(out))
+
+    def test_marks_after_a_number_do_not_hide_it(self):
+        for cell in ("$81.4^{*}$", r"$81.4_{\pm 0.3}$", r"81.4$^\dagger$"):
+            self.assertEqual(toks(cell), ["81.4"], cell)
+        self.assertEqual(toks("10^{-3}"), [])
+
+    def test_tags_in_the_preamble_or_verbatim_are_dropped(self):
+        tex = ("\\newcommand{\\acc}{81.4} % [results: acc_ours]\n\\begin{document}\n"
+               "\\begin{verbatim}\n81.4 % [results: acc_ours]\n\\end{verbatim}\n\\end{document}\n")
+        code, out = self.numbers(tex)
+        self.assertEqual(self.numwarns(out), [])
+
+    def test_table_without_a_value_column_gives_one_warn(self):
+        res = "| id | val |\n| - | - |\n| acc_ours | 1 |\n| b | 2 |\n"
+        code, out = self.numbers("a 1 % [results: acc_ours]\nb 2 % [results: b]\n", results=res)
+        self.assertEqual(len(self.numwarns(out)), 1)
+
+    def test_dot_slash_sources_entry_covers_the_root(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`\n"
+        code, out = self.numbers("x\n", results=res, cfg={"sources": {"data": ["./"]}})
+        self.assertEqual(self.numwarns(out), [])
+
+
+class NumbersByteIdentity(Tmp):
+    def build(self, **cfg):
+        root = self.tmp / "p"
+        if root.exists():
+            shutil.rmtree(root)
+        shutil.copytree(FIX / "md_project", root)
+        (root / "main.tex").write_text("Ours 81.4 % [results: acc]\nFoo 5.\n", encoding="utf-8")
+        (root / "results.md").write_text("| id | value |\n| - | - |\n| acc | 1 |\n", encoding="utf-8")
+        cfgp = root / "research.config.json"
+        c = json.loads(cfgp.read_text(encoding="utf-8"))
+        c.update({"tex": ["main.tex"], "results": "results.md"})
+        c.update(cfg)
+        cfgp.write_text(json.dumps(c), encoding="utf-8")
+        return root
+
+    def test_key_absent_null_or_false_changes_nothing(self):
+        ref = None
+        for cfg in ({}, {"numbers": False}, {"numbers": None}):
+            root = self.build(**cfg)
+            got = [run(NEW, "--root", str(root)), run(NEW, "--root", str(root), "--json")]
+            self.assertNotIn(b"numbers", got[0][1])
+            self.assertNotIn(b'"numbers"', got[1][1])
+            if ref is None:
+                ref = got
+            self.assertEqual([g[:2] for g in got], [g[:2] for g in ref], cfg)
+
+    def test_same_as_the_v010_checker_without_the_key(self):
+        root = self.tmp / "md"
+        shutil.copytree(FIX / "md_project", root)
+        cfgp = root / "research.config.json"
+        cfg = json.loads(cfgp.read_text(encoding="utf-8"))
+        cfg["numbers"] = False
+        cfgp.write_text(json.dumps(cfg), encoding="utf-8")
+        old = run(OLD, "--root", str(FIX / "md_project"))
+        new = run(NEW, "--root", str(root))
+        self.assertEqual((old[0], old[1]), (new[0], new[1]))
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_same_as_the_previous_release_checker(self):
+        git = subprocess.run(["git", "show", "release/0.6.0:scripts/check_citations.py"], cwd=HERE,
+                             capture_output=True)
+        if git.returncode:
+            self.skipTest("release/0.6.0 is not available")
+        prev = self.tmp / "prev_checker.py"
+        prev.write_bytes(git.stdout)
+        root = self.build()
+        for extra in ((), ("--json",)):
+            self.assertEqual(run(prev, "--root", str(root), *extra)[:2], run(NEW, "--root", str(root), *extra)[:2])
+
+    def test_a_bad_value_is_a_fail(self):
+        for bad in ("yes", 1, 0, [True], {"a": 1}, "true"):
+            root = self.build(numbers=bad)
+            code, out, err = run(NEW, "--root", str(root))
+            self.assertEqual(code, 1, bad)
+            self.assertIn('FAIL  research.config.json: "numbers" must be true or false', lines(out))
+            self.assertNotIn(b"Traceback", err)
+
+    def test_on_adds_the_report_and_the_json_key(self):
+        root = self.build(numbers=True)
+        code, out, _ = run(NEW, "--root", str(root))
+        text = "\n".join(lines(out))
+        self.assertIn("INFO  numbers: 2 in the tex; 1 tagged (1 do not match), 0 untagged match a results value, "
+                      "2 match none:", text)
+        self.assertIn("tag acc expects 1; the line has 81.4", text)
+        code, out, _ = run(NEW, "--root", str(root), "--json")
+        self.assertIn("numbers", json.loads(out.decode("utf-8")))
+
+
+class NumbersDocs(unittest.TestCase):
+    def read(self, *parts):
+        return HERE.parent.joinpath(*parts).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    def test_the_tag_rule_is_written_in_the_writing_skills(self):
+        for parts in (("skills", "research-rules", "references", "paper-writing.md"),
+                      ("skills", "research-rules", "references", "results-format.md"),
+                      ("skills", "draft-section", "SKILL.md"), ("skills", "revise", "SKILL.md"),
+                      ("skills", "mock-review", "SKILL.md"), ("skills", "research-init", "SKILL.md"),
+                      ("skills", "check-citations", "SKILL.md")):
+            self.assertIn("[results:", self.read(*parts), parts)
+
+    def test_the_key_is_documented(self):
+        self.assertIn('"numbers": false', self.read("templates", "research.config.json"))
+        for parts in (("README.md",), ("docs", "GUIDE.md"), ("skills", "research-init", "SKILL.md"),
+                      ("skills", "research-rules", "references", "results-format.md")):
+            self.assertIn("numbers", self.read(*parts), parts)
+        self.assertIn('"numbers": true', self.read("skills", "research-init", "SKILL.md"))
+        self.assertIn("[results:", self.read("templates", "results.md"))
+
+    def test_readme_promise_and_local_scripts_line(self):
+        readme = self.read("README.md")
+        row = next(l for l in readme.splitlines() if l.startswith("| `numbers`"))
+        self.assertIn("false", row)
+        line = next(l for l in readme.splitlines() if l.startswith("- **Local scripts.**"))
+        self.assertIn("results file", line)
+        self.assertIn("Source paths", line)
+        self.assertIn("existence", line)
+        promise = next(l for l in readme.splitlines() if "v0.1.0" in l)
+        self.assertIn("`numbers`", promise)
+
+    def test_check_citations_never_edits_to_clear_a_number_line(self):
+        t = self.read("skills", "check-citations", "SKILL.md")
+        self.assertIn("report-only", t)
+        self.assertRegex(t, r"[Nn]ever edit a number, a tag or a results row")
+        self.assertIn("Never edit a results row", self.read("skills", "revise", "SKILL.md"))
+
+    def test_claims_say_untagged_numbers_cannot_be_proved_right(self):
+        for parts in (("README.md",), ("docs", "GUIDE.md"), ("skills", "research-rules", "references", "results-format.md")):
+            t = " ".join(self.read(*parts).split())
+            self.assertIn("cannot prove an untagged number is right", t, parts)
+
+    def test_macro_alternative_is_mentioned(self):
+        t = self.read("skills", "research-rules", "references", "results-format.md")
+        self.assertIn("\\newcommand", t)
+        self.assertIn("pythontex", t)
+
+
 if __name__ == "__main__":
     unittest.main()

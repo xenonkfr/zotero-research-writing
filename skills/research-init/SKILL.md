@@ -65,7 +65,7 @@ The project is tied to one Zotero collection by its key, `zotero.collection_key`
 
 1. Copy `${CLAUDE_PLUGIN_ROOT}/templates/paper/main.tex` and `references.bib` to the project root. Skip any that exists.
 2. Copy `${CLAUDE_PLUGIN_ROOT}/templates/results.md` to the project root, unless a results file exists or the user named one.
-3. In `research.config.json`, set `"tex": ["main.tex"]`, add `references.bib` to `bibs`, and set `"results": "results.md"` (or the file the user named).
+3. In `research.config.json`, set `"tex": ["main.tex"]`, add `references.bib` to `bibs`, set `"results": "results.md"` (or the file the user named), and set `"numbers": true` (the checker then compares each number tagged `% [results: <id>]` with the results file; see `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/results-format.md`). An existing config is never edited this way.
 4. In the copied `main.tex`, change only the line `\bibliography{references}` to `\bibliography{references,bib/references_papers,bib/references_web}`, so papers added with `/add-papers` resolve. Change nothing else in the file.
 5. Tell the user that `references.bib` holds only the placeholder entry. Remove it, together with the placeholder `\cite{placeholder2026}`, when the first real citation is in. Tell them that `results.md` is where every number in the paper must come from, and that its format is in `${CLAUDE_PLUGIN_ROOT}/skills/research-rules/references/results-format.md`.
 

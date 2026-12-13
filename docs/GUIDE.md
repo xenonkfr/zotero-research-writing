@@ -170,6 +170,14 @@ The checker warns when `results` or a `sources` path is set but missing, so a mo
 
 **The codebook says what each data column means.** It is a Markdown table (`templates/codebook.md`) with `Column | Meaning | Unit | File | Source`, and `/research-init` creates an empty one when you name a data folder. With `codebook` set, the checker reads the codebook and only the first line (the header row) of each `.csv` file named in `sources.data` or under a `sources.data` folder. It never reads data rows, sends nothing anywhere, and warns about every column that has no row with a meaning (never a FAIL, except a `codebook` value that is not a string; at most 50 CSV files and 5,000 folder entries are looked at). Parquet, Excel, JSON and TSV data are not checked. The writing commands never explain a column that has no written meaning: they leave `% TODO results [OI-n]` and add a `needs-author` item (with the register off, a `% TODO results` marker with no id).
 
+**Tagging numbers (opt-in).** With `"numbers": true` in `research.config.json`, the checker compares the numbers in your tex with the results file. Tag each number you copy from a row, on its line or on a comment line directly above it:
+
+```
+Ours reaches 81.4\% accuracy. % [results: acc_ours_eb]
+```
+
+If a revise round changes `81.4` to `82.1` in the tex but the row still says `81.4`, the checker prints `WARN  numbers: main.tex:12: tag acc_ours_eb expects 81.4; the line has 82.1`. A tag that names no row, a tag that covers no line and a `Source:` path of the results file that is missing or outside `sources` also give a WARN. Numbers with no tag are only listed (`INFO  numbers: 227 in the tex; 20 tagged (2 do not match), 180 untagged match a results value, 27 match none:`, then the tex lines); the check cannot prove an untagged number is right. The comparison is by text and never rounds: `81.40` does not match `81.4`. Nothing here is a FAIL, also with `strict`, and the exit code does not change. `/draft-section` and `/revise` write the tags; `/check-citations` only reports these lines and never edits a number, a tag or a results row to clear one.
+
 ## 5. Literature flow
 
 ```
@@ -303,6 +311,7 @@ A gap check (`checks/<date>-<topic>.md`) has five parts:
 | `/find-gap` says semantic search is not installed | The MCP server was installed without the `semantic` extra | Reinstall with `"zotero-mcp-server[semantic]==0.17.5"` |
 | A gap check says "metadata-only index; PDF passages not searched" | The semantic index has no passage-level records | Run `zotero-mcp update-db --fulltext` in a terminal. Later checks then search PDF passages |
 | A command calls a Zotero tool that does not exist | Another version of the MCP server is installed | Reinstall with `"zotero-mcp-server[semantic]==0.17.5"`; `zotero-mcp version` should print `Zotero MCP v0.17.5` |
+| `WARN  numbers: ... tag ... expects ...` | A tagged number in the tex differs from its results row | Decide which is right; fix the tex or the results row yourself |
 | `WARN results: ... not found` | `results` or a `sources` path points to a file that moved | Fix the path in `research.config.json` |
 | `FAIL ...: not valid UTF-8` | A bib or doc was saved in another encoding | Save it as UTF-8 |
 | Claude's commits are blocked | The checker reports FAIL | Run `/check-citations`; or set `"commit_gate": false` |
