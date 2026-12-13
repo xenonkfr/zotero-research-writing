@@ -1633,6 +1633,12 @@ class NumbersTokens(unittest.TestCase):
         self.assertEqual(toks(r"\SI[round-mode=none]{3}[\$]{\giga\byte}"), ["3"])
         self.assertEqual(toks(r"\qty{4}{\second}"), ["4"])
 
+    def test_asymmetric_error_bars_keep_the_main_value(self):
+        for s in (r"$81.4^{+0.3}_{-0.2}$", r"81.4_{-0.2}^{+0.3}", r"$81.4^{+0.3}_{$-$0.2}$", r"81.4^{ +0.3 }_{ -0.2 }"):
+            self.assertEqual(toks(s), ["81.4"], s)
+        self.assertEqual(toks(r"$81.4^{+0.3}_{-0.2}$ and 5"), ["81.4", "5"])
+        self.assertEqual(toks(r"10^{-3}"), [])
+
     def test_separators(self):
         self.assertEqual(toks(r"$81.4\pm0.3$"), ["81.4", "0.3"])
         self.assertEqual(toks(r"3\times"), ["3"])
@@ -1850,6 +1856,15 @@ class NumbersResults(NumbersBase):
             self.assertNotIn(b"Traceback", err)
             self.assertEqual(code, 0, name)
             self.assertEqual([l for l in lines(out) if "numbers" in l and l.startswith("WARN")], ["WARN  " + want], name)
+
+    def test_untouched_template_gives_no_warn(self):
+        tpl = (Path(__file__).resolve().parent.parent / "templates" / "results.md").read_text(encoding="utf-8")
+        code, out = self.numbers("x 5\n", results=tpl)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.numwarns(out), [])
+        self.assertIn("INFO  numbers: 1 in the tex; not compared with the results file", out)
+        code, out = self.numbers("x 5 % [results: a]\n", results=tpl)
+        self.assertEqual(self.numwarns(out), ["WARN  numbers: results.md has no rows yet (its only table is commented out); numbers not checked"])
 
     def test_outside_and_unset_and_missing(self):
         for results, want in (("../r.md", "numbers: ../r.md is outside the project; numbers not checked"),

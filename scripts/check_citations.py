@@ -374,6 +374,9 @@ def comment_locs(texts):
     return {k for t in texts for c in CITE.finditer(t) for k, loc in cite_keys(c.group(1)) if loc}
 
 
+_B = r"\{\s*[+]\s*\d[\d.,]*\s*\}"
+_C = r"\{\s*(?:-|\u2212|\$-\$)\s*\d[\d.,]*\s*\}"
+NUM_ASYM = re.compile(r"\^\s*" + _B + r"\s*_\s*" + _C + "|_\\s*" + _C + r"\s*\^\s*" + _B)
 NUM_MARK = re.compile(r"\^\s*(?:\{[^{}\d]*\}|\*|\\[A-Za-z]+)|_\s*\{(?=[^{}]*[^{}\d\s])[^{}]*\}")
 
 
@@ -387,6 +390,7 @@ def number_tokens(text):
     t = t.replace("{,}", ",")
     t = re.sub(r"(?<=\d)\\,(?=\d)", "", t)
     t = NUM_SEP.sub(" ", t)
+    t = NUM_ASYM.sub(" ", t)  # 81.4^{+0.3}_{-0.2}: the main value stays, both bounds go
     t = NUM_MINUS.sub("-", t)
     t = t.replace("$", " ")
     t = NUM_MARK.sub(" ", t)
@@ -1173,7 +1177,7 @@ def results_values(root, rel):
     """What the number check reads from the results file at rel.
 
     Returns {"status", "values", "sources", "warns", "dups"}. Status: unset, outside, not found,
-    folder, not a file, no id column, ok. values maps an id to {"value": cell, "tokens", "line"}
+    folder, not a file, no id column, no rows (the only table is commented out), ok. values maps an id to {"value": cell, "tokens", "line"}
     for the tables with both id and value columns (the first row of a duplicate id wins);
     sources lists {"line", "spans"} for each Source line of a Markdown file; dups lists
     (id, first line, line)."""
@@ -1206,7 +1210,8 @@ def results_values(root, rel):
     is_csv = path.suffix.lower() == ".csv"
     tables = results_tables(text, is_csv, skip_comments=True)
     if not tables:
-        out["status"] = "no id column"
+        # a table that is only inside <!-- --> (the untouched template) is "no rows yet", not a missing table
+        out["status"] = "no rows" if not is_csv and results_tables(text, False) else "no id column"
         return out
     for t in tables:
         if "value" not in t["names"]:
@@ -1462,12 +1467,15 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
     if status != "ok":
         if status == "not found":
             pass  # the existing "results: ... not found" WARN is the only one
+        elif status == "no rows" and not num_tags:
+            pass  # the untouched template: nothing to check yet, so no WARN
         else:
             why = {"unset": 'the "results" key is not set',
                    "outside": f"{shown} is outside the project",
                    "folder": f"{shown} is a folder",
                    "not a file": f"{shown} is not UTF-8 or over 64 MiB",
-                   "no id column": f"{shown} has no table with an id column"}[status]
+                   "no id column": f"{shown} has no table with an id column",
+                   "no rows": f"{shown} has no rows yet (its only table is commented out)"}[status]
             warns.append(f"numbers: {why}; numbers not checked")
         for t in num_tags:
             data["tags"].append({"file": t["file"], "line": t["line"], "id": t["id"], "covers": t["covers"],
