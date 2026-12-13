@@ -1377,18 +1377,30 @@ def figures_report(root, rel, figures, results_rel):
 SOURCE_EXT = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$")
 
 
-def source_paths(spans):
+def source_exists(root, path):
+    """True when path names something inside the project; a rooted path is never touched on disk."""
+    if fig_rooted(path):
+        return False
+    try:
+        real = (root / path).resolve()
+        real.relative_to(root.resolve())
+        return real.exists()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def source_paths(root, spans):
     """The file paths named in the backticked spans of a Source line.
 
-    A span with a space and no option is one path when it ends in a file extension (data/run 1.csv);
-    otherwise it is a command, and its words are checked one by one, leaving out options, an option's
+    A span with a space is one path when that file is in the project (data/run 1.csv); otherwise it
+    is read as a command, and its words are checked one by one, leaving out options, an option's
     value, and words whose last dot part is only digits (python3.11, 0.001)."""
     out = []
     for span in spans:
         span = span.strip()
-        if " " in span and not any(w.startswith("-") for w in span.split()) and SOURCE_EXT.search(span) \
-                and ("/" in span or "\\" in span) and not re.match(r"(?:\S*python\S*|py|node|bash|sh|Rscript|julia)\s", span):
-            out.append(span.replace("\\", "/"))
+        whole = span.replace("\\", "/")
+        if " " in span and source_exists(root, whole):
+            out.append(whole)
             continue
         words = span.split()
         for i, tok in enumerate(words):
@@ -1517,7 +1529,7 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
     if len(data["unmatched"]) > NUM_MAX_LISTED:
         lines.append(f"       ... and {len(data['unmatched']) - NUM_MAX_LISTED} more")
     for src in res["sources"]:
-        for p in dict.fromkeys(q for q in source_paths(src["spans"])):
+        for p in dict.fromkeys(q for q in source_paths(root, src["spans"])):
             problem = source_problem(root, p, sources)
             data["sources"].append({"line": src["line"], "path": p, "problem": problem})
             if problem:

@@ -2008,6 +2008,27 @@ class NumbersFixes(NumbersBase):
         code, out = self.numbers("x\n", results=res, files={"data/run 1.csv": "a\n"})
         self.assertEqual(self.numwarns(out), [])
 
+    def test_source_commands_without_options_are_read_word_by_word(self):
+        for cmd in ("uv run code/make.py", "torchrun code/make.py", "poetry run python code/make.py",
+                    "CUDA_VISIBLE_DEVICES=0 python code/make.py", "make data/runs.csv", "perl code/make.py",
+                    "./code/make.py data/runs.csv"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{cmd}`\n"
+            code, out = self.numbers("x\n", results=res)
+            self.assertEqual(self.numwarns(out), [], cmd)
+            code, out = self.numbers("x\n", results=res.replace("make.py", "gone.py").replace("make data/runs", "make data/gone"))
+            self.assertEqual(len(self.numwarns(out)), 1, cmd)
+            self.assertRegex(self.numwarns(out)[0], r"gone\.\w+ not found$")
+
+    def test_a_missing_or_outside_source_path_with_a_space_still_warns(self):
+        for path in ("data/run 2.csv", "../out side.csv", "C:/my data/x.csv"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `{path}`\n"
+            code, out = self.numbers("x\n", results=res)
+            self.assertTrue(self.numwarns(out), path)
+        mod = load_checker()
+        boom = unittest.mock.Mock(side_effect=AssertionError("filesystem call"))
+        with unittest.mock.patch.object(Path, "exists", boom), unittest.mock.patch.object(Path, "resolve", boom):
+            mod.source_paths(Path("/proj"), ["\\\\host\\share\\a b.csv", "C:/my data/x.csv"])
+
     def test_commented_out_rows_are_not_read(self):
         res = ("<!--\n| id | value |\n| - | - |\n| acc_ours | 81.4 |\n-->\n"
                "| id | value |\n| - | - |\n| acc_ours | 82.0 |\n")
