@@ -1995,6 +1995,50 @@ class NumbersReport(NumbersBase):
                          [("data/runs.csv", None), ("code/make.py", None)])
 
 
+class NumbersFixes(NumbersBase):
+    def test_source_line_with_options_and_dotted_names_is_clean(self):
+        for cmd in ("python code/make.py --lr 0.001", "python3.11 code/make.py",
+                    "python -m torch.distributed.run code/make.py"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{cmd}`\n"
+            code, out = self.numbers("x\n", results=res)
+            self.assertEqual(self.numwarns(out), [], cmd)
+
+    def test_source_path_with_a_space_is_one_path(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/run 1.csv`\n"
+        code, out = self.numbers("x\n", results=res, files={"data/run 1.csv": "a\n"})
+        self.assertEqual(self.numwarns(out), [])
+
+    def test_commented_out_rows_are_not_read(self):
+        res = ("<!--\n| id | value |\n| - | - |\n| acc_ours | 81.4 |\n-->\n"
+               "| id | value |\n| - | - |\n| acc_ours | 82.0 |\n")
+        code, out = self.numbers("Ours 82.0 % [results: acc_ours]\n", results=res)
+        self.assertEqual(self.numwarns(out), [])
+        res = "<!-- | id | value |\n| - | - |\n| acc_ours | 81.4 | -->\n"
+        code, out = self.numbers("Ours 81.4 % [results: acc_ours]\n", results=res)
+        self.assertTrue(self.numwarns(out))
+
+    def test_marks_after_a_number_do_not_hide_it(self):
+        for cell in ("$81.4^{*}$", r"$81.4_{\pm 0.3}$", r"81.4$^\dagger$"):
+            self.assertEqual(toks(cell), ["81.4"], cell)
+        self.assertEqual(toks("10^{-3}"), [])
+
+    def test_tags_in_the_preamble_or_verbatim_are_dropped(self):
+        tex = ("\\newcommand{\\acc}{81.4} % [results: acc_ours]\n\\begin{document}\n"
+               "\\begin{verbatim}\n81.4 % [results: acc_ours]\n\\end{verbatim}\n\\end{document}\n")
+        code, out = self.numbers(tex)
+        self.assertEqual(self.numwarns(out), [])
+
+    def test_table_without_a_value_column_gives_one_warn(self):
+        res = "| id | val |\n| - | - |\n| acc_ours | 1 |\n| b | 2 |\n"
+        code, out = self.numbers("a 1 % [results: acc_ours]\nb 2 % [results: b]\n", results=res)
+        self.assertEqual(len(self.numwarns(out)), 1)
+
+    def test_dot_slash_sources_entry_covers_the_root(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`\n"
+        code, out = self.numbers("x\n", results=res, cfg={"sources": {"data": ["./"]}})
+        self.assertEqual(self.numwarns(out), [])
+
+
 class NumbersByteIdentity(Tmp):
     def build(self, **cfg):
         root = self.tmp / "p"
@@ -2056,7 +2100,7 @@ class NumbersByteIdentity(Tmp):
         root = self.build(numbers=True)
         code, out, _ = run(NEW, "--root", str(root))
         text = "\n".join(lines(out))
-        self.assertIn("INFO  numbers: 2 in the tex; 0 tagged (1 do not match), 0 untagged match a results value, "
+        self.assertIn("INFO  numbers: 2 in the tex; 1 tagged (1 do not match), 0 untagged match a results value, "
                       "2 match none:", text)
         self.assertIn("tag acc expects 1; the line has 81.4", text)
         code, out, _ = run(NEW, "--root", str(root), "--json")

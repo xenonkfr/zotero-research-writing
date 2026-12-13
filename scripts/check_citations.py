@@ -374,6 +374,9 @@ def comment_locs(texts):
     return {k for t in texts for c in CITE.finditer(t) for k, loc in cite_keys(c.group(1)) if loc}
 
 
+NUM_MARK = re.compile(r"\^\s*(?:\{[^{}\d]*\}|\*|\\[A-Za-z]+)|_\s*\{(?=[^{}]*[^{}\d\s])[^{}]*\}")
+
+
 def number_tokens(text):
     """The numbers in a piece of tex (or a results cell) as normalised strings, in order.
 
@@ -386,6 +389,7 @@ def number_tokens(text):
     t = NUM_SEP.sub(" ", t)
     t = NUM_MINUS.sub("-", t)
     t = t.replace("$", " ")
+    t = NUM_MARK.sub(" ", t)
     blocked = [m.span() for m in NUM_VERSION.finditer(t)]
     out = []
     for m in NUM_TOKEN.finditer(t):
@@ -492,10 +496,12 @@ def strip_verbatim(line, env):
 def collect_numbers(rel, raw, code, comments, in_pre, state):
     """Put the numbers of each code line, and the results tags with the line each covers, into state."""
     env = None
+    readable = set()  # the lines whose numbers are read
     for n, c in enumerate(code, 1):
         text, env = strip_verbatim(c, env)
         if in_pre(n) or not text.strip():
             continue
+        readable.add(n)
         toks = number_tokens(strip_skipped(text))
         if toks:
             state["num_lines"].append({"file": rel, "line": n, "tokens": toks})
@@ -508,6 +514,8 @@ def collect_numbers(rel, raw, code, comments, in_pre, state):
                 while k < len(raw) and raw[k].lstrip().startswith("%"):
                     k += 1
                 covers = k + 1 if k < len(raw) and code[k].strip() else None
+            if covers is not None and covers not in readable:
+                continue  # the line is in the preamble or a verbatim block: its numbers are not read
             for tag in (i.strip() for i in tm.group(1).split(",")):
                 if tag:
                     state["num_tags"].append({"file": rel, "line": n, "id": tag, "covers": covers})
@@ -1077,11 +1085,12 @@ def results_text(path):
     return text
 
 
-def results_tables(text, is_csv):
+def results_tables(text, is_csv, skip_comments=False):
     """The tables of a results file that have an id column.
 
     Each is {"names": lowercased header names, "col": index of id, "line": header line number,
-    "rows": [(line number, cells)]}. A CSV has one table; a Markdown file one per table."""
+    "rows": [(line number, cells)]}. A CSV has one table; a Markdown file one per table.
+    skip_comments: lines inside <!-- --> of a Markdown file are not read (they stay numbered)."""
     tables = []
     if is_csv:
         lines = text.splitlines()
@@ -1097,7 +1106,16 @@ def results_tables(text, is_csv):
                                "rows": [(n, [c.strip() for c in r]) for n, r in data[1:] if r]})
         return tables
     cur = None
+    in_comment = False
     for n, line in enumerate(text.splitlines(), 1):
+        if skip_comments:
+            if in_comment:
+                in_comment = "-->" not in line
+                line = line[line.index("-->") + 3:] if not in_comment else ""
+            line = re.sub(r"<!--.*?-->", " ", line)
+            if "<!--" in line:
+                in_comment = True
+                line = line[:line.index("<!--")]
         if not line.strip().startswith("|"):
             cur = None
             continue
@@ -1159,7 +1177,7 @@ def results_values(root, rel):
     for the tables with both id and value columns (the first row of a duplicate id wins);
     sources lists {"line", "spans"} for each Source line of a Markdown file; dups lists
     (id, first line, line)."""
-    out = {"status": "ok", "values": {}, "sources": [], "warns": [], "dups": []}
+    out = {"status": "ok", "values": {}, "sources": [], "warns": [], "dups": [], "no_value": set()}
     if not rel:
         out["status"] = "unset"
         return out
@@ -1186,12 +1204,15 @@ def results_values(root, rel):
         return out
     shown = safe(rel)
     is_csv = path.suffix.lower() == ".csv"
-    tables = results_tables(text, is_csv)
+    tables = results_tables(text, is_csv, skip_comments=True)
     if not tables:
         out["status"] = "no id column"
         return out
     for t in tables:
         if "value" not in t["names"]:
+            for _, cells in t["rows"]:
+                if t["col"] < len(cells) and cells[t["col"]].replace("`", "").strip():
+                    out["no_value"].add(cells[t["col"]].replace("`", "").strip())
             out["warns"].append(f"numbers: {shown}:{t['line']}: the table has an id column but no value column")
             continue
         vcol = t["names"].index("value")
@@ -1353,15 +1374,33 @@ def figures_report(root, rel, figures, results_rel):
     return warns, lines, data
 
 
+SOURCE_EXT = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$")
+
+
 def source_paths(spans):
-    """The file paths named in the backticked spans of a Source line."""
+    """The file paths named in the backticked spans of a Source line.
+
+    A span with a space and no option is one path when it ends in a file extension (data/run 1.csv);
+    otherwise it is a command, and its words are checked one by one, leaving out options, an option's
+    value, and words whose last dot part is only digits (python3.11, 0.001)."""
     out = []
     for span in spans:
-        for tok in span.split():
+        span = span.strip()
+        if " " in span and not any(w.startswith("-") for w in span.split()) and SOURCE_EXT.search(span) \
+                and ("/" in span or "\\" in span) and not re.match(r"(?:\S*python\S*|py|node|bash|sh|Rscript|julia)\s", span):
+            out.append(span.replace("\\", "/"))
+            continue
+        words = span.split()
+        for i, tok in enumerate(words):
             if tok.startswith("-") or "://" in tok:
                 continue
-            if "/" not in tok and "\\" not in tok and not re.search(r"\.[A-Za-z0-9]+$", tok):
+            sep = "/" in tok or "\\" in tok
+            if i > 0 and words[i - 1].startswith("-") and not sep:
+                continue  # an option's value
+            if not sep and not SOURCE_EXT.search(tok):
                 continue
+            if i == 0 and len(words) > 1 and not sep and re.match(r"(?:python|py|node|bash|sh|Rscript|julia)", tok):
+                continue  # the command word
             out.append(tok.replace("\\", "/"))
     return out
 
@@ -1391,6 +1430,8 @@ def source_problem(root, path, sources):
         for e in entries:
             if e.strip().lower().startswith(("http://", "https://")):
                 continue
+            if e.strip().replace("\\", "/") in (".", "./"):
+                return None  # the project root covers every path
             ek = fig_key(fig_path(e))
             if ek and (ek == "." or key == ek or key.startswith(ek + "/")):
                 return None
@@ -1439,7 +1480,8 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
         if t["covers"] is None:
             warns.append(f"{where} tag {safe(t['id'])} covers no line")
         elif row is None:
-            warns.append(f"{where} tag names {safe(t['id'])}, which is not in {shown}")
+            if t["id"] not in res["no_value"]:  # a row of a table with no value column has the table's WARN
+                warns.append(f"{where} tag names {safe(t['id'])}, which is not in {shown}")
         elif not row["value"].strip():
             pass  # the empty row has its own WARN
         elif not row["tokens"]:
@@ -1456,12 +1498,12 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
         if not entry["ok"]:
             bad += 1
     known = {x for v in values.values() for x in v["tokens"]}
-    n_tagged = n_match = n_none = 0
+    n_tagged = len(num_tags)
+    n_match = n_none = 0
     for l in num_lines:
         tg = tagged.get((l["file"], l["line"]), set())
         match = [x for x in l["tokens"] if x not in tg and x in known]
         none = [x for x in l["tokens"] if x not in tg and x not in known]
-        n_tagged += len(l["tokens"]) - len(match) - len(none)
         n_match += len(match)
         n_none += len(none)
         if match:
