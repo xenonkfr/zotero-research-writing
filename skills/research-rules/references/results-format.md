@@ -9,7 +9,7 @@ Markdown, with one table per experiment. `/research-init --paper` creates `resul
 ```
 ## Accuracy on ExampleBench
 
-Source: `data/accuracy.csv`, made by `python code/eval.py --split test` on 2026-01-15.
+Source: `data/accuracy.csv`, made by `python analysis/eval.py --split test` on 2026-01-15.
 
 | id | method | dataset | metric | value | unit | n | note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -22,7 +22,7 @@ Rules:
 - **One row per number.** A mean and its standard deviation may share a row, with the deviation in `note`.
 - **`id`** is a short, stable slug, unique in the file. The outline's "Uses" lines and the `% TODO results` comments refer to rows by `id`. Do not rename an `id` once the outline uses it.
 - **`value`** is written exactly as it should appear in the paper. The skills copy it. They do not round it or change its unit.
-- **`Source`** line under each heading: the data file and the command or script that produced the table, with the date. A path here should lie under `sources.data`, `sources.code`, `sources.method` or `sources.analysis`. With `"numbers": true` the checker looks for each backticked path on a `Source:` line: it must exist and lie under one of those `sources` entries, or it gets a WARN.
+- **`Source`** line under each heading: the data file and the command or script that produced the table, with the date. The script path should lie under `sources.analysis` (or `sources.code` when the two are not split; `sources.method` is accepted too) and the data file under `sources.data`. With `"numbers": true` the checker looks for each backticked path on a `Source:` line: it must exist and lie under one of those `sources` entries, or it gets a WARN.
 - Add columns if an experiment needs them. Keep `id` and `value`.
 
 A CSV file with the same columns also works, if `results` points to it. Use one file. If the numbers are spread over several CSVs, list those under `sources.data` and copy the values the paper states into the results file. What each data column means belongs in the codebook (the `codebook` key), not in the results file; the results format does not change.

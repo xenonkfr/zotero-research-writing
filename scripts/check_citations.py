@@ -32,6 +32,7 @@ research.config.json keys used here:
                         sources.data is, that the manifest's named files and
                         listed results rows are hashed (see "Figures"), and that
                         with "numbers" set the results file is read (see "Numbers").
+                        An http(s) link in sources.code is not checked and never fetched.
   codebook              (opt-in) path of the data codebook; "" or false (the default)
                         turns the codebook reading and report off
   open_items            path of the open-items register (default "open-items.md");
@@ -1582,7 +1583,9 @@ def main(argv):
     if cfg["results"] and not (root / cfg["results"]).exists():
         warns.append(f"results: {cfg['results']} not found")
     for kind, paths in cfg["sources"].items():
-        warns.extend(f"sources.{kind}: {p} not found" for p in paths if not (root / p).exists())
+        warns.extend(f"sources.{kind}: {p} not found" for p in paths
+                     if not (kind == "code" and p.lower().startswith(("http://", "https://")))
+                     and not (root / p).exists())
     if cfg["codebook"]:
         warns.extend(codebook_warns(root, cfg["codebook"], cfg["sources"].get("data", [])))
 

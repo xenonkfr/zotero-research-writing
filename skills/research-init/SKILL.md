@@ -24,7 +24,7 @@ If `$ARGUMENTS` starts with `bind`, do only what "Bind mode" at the end says.
 2. Local folder where that collection's PDFs are stored as linked files (e.g. `D:/Zotero_Library/<collection>` or `~/Zotero_Library/<collection>`).
 3. Main venues to watch for prior work (optional, for `/find-gap`).
 4. Whether this directory should be a git repository (if it is not one already).
-5. Where the paper's inputs live in this repo, if they exist yet (optional): method notes, data or experiment logs, and experiment code. These fill `sources.method`, `sources.data` and `sources.code`. Leave a list empty when the user has nothing for it.
+5. Where the paper's inputs live in this repo, if they exist yet (optional): method notes, data or experiment logs, analysis scripts (the ones that make the results file and figures), and experiment code (a local path or a repo URL). These fill `sources.method`, `sources.data`, `sources.analysis` and `sources.code`. Leave a list empty when the user has nothing for it.
 
 Fill the `paper` keys (`venue`, `page_limit`, `cutoff_date`, `anonymous`) only if the user gives them. Do not ask extra questions for them.
 
@@ -80,7 +80,7 @@ Use it when the directory already has `.tex` or `.bib` files, or the user says "
 5. **Never overwrite or modify an existing file.** This includes the tex files, the bib files, `.gitignore` and `CLAUDE.md`. Skip the "Research workflow" append in step 2 above. If `CLAUDE.md` exists, do the "Layout offer" below: it adds only the Layout section, only on a yes, and is the only change adopt can make to an existing file besides the key in step 7.
 6. **Report ignored bibs.** For each bib file, and for `bib/bib_verification_log.md`, run `git check-ignore -v <path>`. Exit code 0 plus a printed line means the path is ignored: report that rule and its file, and do not change it. Exit code 1 means it is not ignored. Check each path on its own: the log can be ignored when the bib is not. Explain that when the bib files are ignored, the checker's source of truth is not versioned, so a clone or a CI run cannot check the citations. If the directory is not a git repository, say that the check was skipped.
 7. **Zotero.** Do step 3 above as usual. If `research.config.json` already existed: when its `zotero.collection_key` is empty, look the collection up (or create it) and write only that key; when it is set, verify it as in "Bind mode" with no name, and change nothing.
-8. **Report coverage.** Run the checker at the end (step 4 above). In an adopted repo the INFO backlog (citations without a location) is expected. It is not a failure. Report the counts. Do not add locations unless the user asks.
+8. **Report coverage.** Run the checker at the end (step 4 above). In an adopted repo the INFO backlog (citations without a location) is expected. It is not a failure. Report the counts. Do not add locations unless the user asks. If the existing config has a non-empty `sources.code` and no `sources.analysis`, add one line to the report suggesting the user list the scripts that make the results file under `sources.analysis`; do not edit the config.
 
 ## Layout offer
 

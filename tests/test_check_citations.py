@@ -463,6 +463,56 @@ class V030Fixes(Tmp):
         self.assertEqual([l for l in out if l.startswith("WARN")],
                          ["WARN  results: results.md not found", "WARN  sources.data: data/ not found"])
 
+    def test_missing_analysis_path_is_warn(self):
+        self.project({}, {"sources": {"analysis": ["analysis/eval.py"]}})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertEqual([l for l in out if l.startswith("WARN")],
+                         ["WARN  sources.analysis: analysis/eval.py not found"])
+
+    def test_url_in_sources_code_is_not_checked(self):
+        self.project({}, {"sources": {"code": ["https://github.com/example/exp", "HTTP://Example.org/x"]}})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertFalse([l for l in out if l.startswith("WARN")])
+        code, o, _ = run(NEW, "--root", str(self.tmp), "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(o.decode("utf-8"))["warns"], [])
+
+    def test_url_outside_sources_code_still_warns(self):
+        self.project({}, {"sources": {"data": ["https://example.com/data.csv"],
+                                      "analysis": ["analysis/", "https://example.com/analysis"],
+                                      "code": ["github.com/example/exp"]}})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertEqual([l for l in out if l.startswith("WARN")], [
+            "WARN  sources.data: https://example.com/data.csv not found",
+            "WARN  sources.analysis: analysis/ not found",
+            "WARN  sources.analysis: https://example.com/analysis not found",
+            "WARN  sources.code: github.com/example/exp not found"])
+
+    def test_unknown_sources_kind_still_checked(self):
+        self.project({}, {"sources": {"misc": ["https://example.com/x", "gone.txt"]}})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertEqual([l for l in out if l.startswith("WARN")],
+                         ["WARN  sources.misc: https://example.com/x not found",
+                          "WARN  sources.misc: gone.txt not found"])
+
+    def test_template_sources_add_no_warn(self):
+        tpl = json.loads((HERE.parent / "templates" / "research.config.json").read_text(encoding="utf-8"))
+        self.assertEqual(tpl["sources"]["analysis"], [])
+        self.project({}, {"sources": tpl["sources"]})
+        code, out = self.go()
+        self.assertEqual(code, 0)
+        self.assertFalse([l for l in out if l.startswith("WARN")])
+
+    def test_checker_has_no_network_import(self):
+        import re
+        src = NEW.read_text(encoding="utf-8")
+        found = re.findall(r"^\s*(?:import|from)\s+(urllib|http|socket|ssl|requests)\b", src, re.M)
+        self.assertEqual(found, [])
+
     def test_empty_results_and_sources_add_nothing(self):
         self.project({}, {"results": "", "sources": {"method": [], "data": [], "code": []}})
         code, out = self.go()
@@ -1952,6 +2002,12 @@ class NumbersReport(NumbersBase):
         code, out = self.numbers("x\n", results=res, files={"docs/m.docx": "x"},
                                  cfg={"sources": {"analysis": ["docs/"]}})
         self.assertEqual(self.numwarns(out), [])
+
+    def test_a_script_under_sources_analysis_passes_with_a_code_link(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `python analysis/eval.py`\n"
+        cfg = {"sources": {"data": ["data"], "analysis": ["analysis"], "code": ["https://github.com/example/exp"]}}
+        code, out = self.numbers("x\n", results=res, files={"analysis/eval.py": "x"}, cfg=cfg)
+        self.assertEqual([l for l in out if l.startswith("WARN")], [])
 
     def test_a_missing_source_with_no_sources_entry_gives_one_warn(self):
         res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `elsewhere/x.csv`\n"
