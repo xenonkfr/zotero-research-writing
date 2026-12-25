@@ -2003,6 +2003,12 @@ class NumbersReport(NumbersBase):
                                  cfg={"sources": {"analysis": ["docs/"]}})
         self.assertEqual(self.numwarns(out), [])
 
+    def test_a_script_under_sources_analysis_passes_with_a_code_link(self):
+        res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `python analysis/eval.py`\n"
+        cfg = {"sources": {"data": ["data"], "analysis": ["analysis"], "code": ["https://github.com/example/exp"]}}
+        code, out = self.numbers("x\n", results=res, files={"analysis/eval.py": "x"}, cfg=cfg)
+        self.assertEqual([l for l in out if l.startswith("WARN")], [])
+
     def test_a_missing_source_with_no_sources_entry_gives_one_warn(self):
         res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `elsewhere/x.csv`\n"
         code, out = self.numbers("x\n", results=res)
