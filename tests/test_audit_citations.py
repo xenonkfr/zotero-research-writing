@@ -960,7 +960,8 @@ class UncoveredReport(Project):
         text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"^## (.+)$", text, re.M),
                          ["Bib entry problems (2)", "No supporting quote found (0)", "Not checked (2)",
-                          "No source text (1)", "Quote found (2)", "Index in paper order (5)"])
+                          "No source text (1)", "Quote found (2)", "Uncited sentences, not audited (1)",
+                          "Index in paper order (5)"])
         section = text.split("\n## Not checked (2)")[1].split("\n## ")[0]
         line = ("Result: not checked; no usable answer was recorded for this row: run /audit-citations again "
                 "or check it by hand.")
