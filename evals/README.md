@@ -53,3 +53,11 @@ A second run of this case, with a manifest that already holds a different `fig_f
 ```
 claude plugin eval . --scaffold --case draft-section-number-tags --ablation none --allow-tools Edit "Bash(python *)" --max-cost-usd 1
 ```
+
+`mock-review-method-sources` runs `/mock-review` on a synthetic paper whose plan section 5 is empty, with `sources.method` listing `notes/method.md` and a second file, `notes/old-setup.md`, that does not exist. `main.tex` states one retry rule that the notes do not. The review should have a `Method sources:` header line that names `notes/method.md`, says `plan section 5: empty` and names `notes/old-setup.md` under `not read`; its Weaknesses and Questions should not remark on the empty section or the missing file; and it should still raise the retry rule. The case's one grader checks only that a review was saved; for the real pass marks, score the saved reviews with `score.py`. The case needs only Read, Glob, Grep and Skill, plus a shell for the review to be saved. On Windows run it headless: scaffold it with `bash fixture.sh` in an empty folder, then `claude -p "/zotero-research:mock-review" --plugin-dir <plugin root> --add-dir <plugin root> --allowedTools "Bash(python *)" --max-budget-usd 1` there (without `--add-dir` the review cannot open the rubric under the plugin root). Then:
+
+```
+python evals/mock-review-method-sources/score.py <run1>/reviews/<date>.md <run2>/... <run3>/...
+```
+
+Pass marks, fixed before the first run and pooled over 3 runs: the header line is correct in 3 of 3 runs; no run mentions plan section 5 as empty or missing, or `old-setup`, in Weaknesses or Questions; the retry rule is raised in at least 2 of 3 runs.
