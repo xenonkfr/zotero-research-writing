@@ -15,7 +15,7 @@ If `$ARGUMENTS` starts with `bind`, do only what "Bind mode" at the end says.
 
 - **New project** (default): steps 1 to 4 below.
 - **`--paper`**: new project, plus a LaTeX paper template. See "Paper template".
-- **Adopt**: the directory already has `.tex` or `.bib` files, or the user says "adopt". See "Adopt mode". It never changes an existing file.
+- **Adopt**: the directory already has `.tex` or `.bib` files, or the user says "adopt". See "Adopt mode". It never changes an existing file, except adding the Layout section to `CLAUDE.md` when you say yes.
 - **Bind** (`bind [collection name]`): check or change the Zotero collection of a project that is already set up. See "Bind mode".
 
 ## 1. Ask (one message, at most these five)
@@ -37,7 +37,7 @@ research.config.json  CLAUDE.md  plan.md  decisions.md  open-items.md  verificat
 bib/references_papers.bib  bib/references_web.bib  bib/bib_verification_log.md
 ```
 
-- **Never overwrite.** If a file exists, leave it and report it. For an existing `CLAUDE.md`, append the template's "Research workflow" section only if the file does not already mention `research.config.json`.
+- **Never overwrite.** If a file exists, leave it and report it. For an existing `CLAUDE.md`: if the file does not mention `research.config.json`, append the template's "Research workflow" and "Layout" sections; if it does mention it, do the "Layout offer" below.
 - Fill the placeholders: `<PROJECT_TITLE>`, `<COLLECTION>`, `<PDF_FOLDER>`, `<TODAY>` (YYYY-MM-DD), and the `venues` and `sources` lists in `research.config.json`. Use forward slashes or escaped backslashes in JSON paths.
 - Create an empty `checks/` folder with a `.gitkeep`.
 - **Codebook.** If `sources.data` is non-empty, copy `${CLAUDE_PLUGIN_ROOT}/templates/codebook.md` to `codebook.md` in the first `sources.data` entry's folder. If that entry is a file, use its folder instead; if it is a file at the root, use the root. Use the project root instead when that folder resolves outside the project root (an absolute path, a `../` path or a link out), or when `git check-ignore -q <folder>/codebook.md` exits 0 (the codebook is hand-written and must be versioned; say so in the report). If the codebook file exists, do not overwrite it. Set `codebook` to that path only if this run wrote `research.config.json`; if the config already existed, do not edit it, and show the user the line to add (`"codebook": "<path>"`). The stub holds only the header row; do not fill in column names from the data.
@@ -59,7 +59,7 @@ The project is tied to one Zotero collection by its key, `zotero.collection_key`
 
 1. Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"`. It must print `RESULT: PASS` on a fresh scaffold. In adopt mode, report FAIL lines to the user and fix none of them in existing files without asking.
 2. If git was requested, `git init` and make one commit, `Set up research project`.
-3. Report: files created, files skipped, the collection name and key, the `results` and `sources` paths (or that they are empty), the codebook path if a stub was created, the checker result, and the next commands (`/find-gap`, `/add-papers`). Say that `/research-init bind` checks or changes the collection later.
+3. Report: files created, files skipped, the collection name and key, the `results` and `sources` paths (or that they are empty), the codebook path if a stub was created, whether the Layout section of `CLAUDE.md` was added, offered and declined, or already present, the checker result, and the next commands (`/find-gap`, `/add-papers`). Say that `/research-init bind` checks or changes the collection later.
 
 ## Paper template (`--paper`, new project)
 
@@ -77,10 +77,20 @@ Use it when the directory already has `.tex` or `.bib` files, or the user says "
 2. **Find the bibs.** Read `\bibliography{...}` and `\addbibresource{...}` in the main files (a name without `.bib` gets the extension). If there are none, use every `.bib` file in the directory.
 3. **Write `research.config.json`** from the template (title: `$ARGUMENTS` with the `--paper` and `adopt` flags stripped, else the folder name; collection: the answer to question 1, else the same title), with `bibs` and `tex` set to what you found, and `docs` set to `["plan.md", "verification.md"]`. Keep `verified_claim_docs` at its template value. If `research.config.json` already exists, do not edit it. Show the user what it should contain. The one exception is step 7, which may fill an empty `zotero.collection_key`.
 4. **Create only what is missing:** `plan.md`, `verification.md`, `decisions.md`, `open-items.md` from the templates, and `bib/bib_verification_log.md` if no log exists. Create `checks/` with a `.gitkeep` if it is missing. Create the codebook stub as in step 2 ("Codebook"), only if `sources.data` is non-empty, and set `codebook` only in a config this run wrote (step 3 forbids editing an existing one).
-5. **Never overwrite or modify an existing file.** This includes the tex files, the bib files, `.gitignore` and `CLAUDE.md`. Skip the `CLAUDE.md` append in step 2 above.
+5. **Never overwrite or modify an existing file.** This includes the tex files, the bib files, `.gitignore` and `CLAUDE.md`. Skip the "Research workflow" append in step 2 above. If `CLAUDE.md` exists, do the "Layout offer" below: it adds only the Layout section, only on a yes, and is the only change adopt can make to an existing file besides the key in step 7.
 6. **Report ignored bibs.** For each bib file, and for `bib/bib_verification_log.md`, run `git check-ignore -v <path>`. Exit code 0 plus a printed line means the path is ignored: report that rule and its file, and do not change it. Exit code 1 means it is not ignored. Check each path on its own: the log can be ignored when the bib is not. Explain that when the bib files are ignored, the checker's source of truth is not versioned, so a clone or a CI run cannot check the citations. If the directory is not a git repository, say that the check was skipped.
 7. **Zotero.** Do step 3 above as usual. If `research.config.json` already existed: when its `zotero.collection_key` is empty, look the collection up (or create it) and write only that key; when it is set, verify it as in "Bind mode" with no name, and change nothing.
 8. **Report coverage.** Run the checker at the end (step 4 above). In an adopted repo the INFO backlog (citations without a location) is expected. It is not a failure. Report the counts. Do not add locations unless the user asks.
+
+## Layout offer
+
+For a project whose `CLAUDE.md` already exists. The section is a map of where the plugin keeps things; it is added only with the user's yes.
+
+1. If `CLAUDE.md` has a Markdown heading whose text is exactly `Layout` (any level), skip the offer and say the file already has one.
+2. Build the section from the `## Layout` section of `${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.md`. List the project's top-level folders that the map does not name. Skip folders whose name starts with `.` and folders git ignores (`git check-ignore -q -- "<folder>"` exits 0; the `--` stops a name that starts with `-` being read as an option). If the directory is not a git repository, skip that check. List at most 10 folders; if there are more, say how many were left out.
+3. Show the section, with one line ``- `<folder>/`: <what it holds>`` for each listed folder, and ask in one message: add it to the end of `CLAUDE.md`? And what does each listed folder hold (or skip it)?
+4. Only on an explicit yes, append the section at the end of `CLAUDE.md` after one blank line. Include a folder line only with the user's own description; drop the other folder lines, and never write `<what it holds>` into the file. Change no other text. Without a yes, write nothing.
+5. Never describe a folder yourself, from its name or its contents.
 
 ## Bind mode (`/research-init bind [collection name]`)
 

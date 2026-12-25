@@ -12,6 +12,17 @@ This project uses the `zotero-research` plugin. Its `research-rules` skill holds
 - Read PDFs in the Zotero collection or the PDF folder before fetching anything from the web.
 - One commit per ingest, only after `/check-citations` prints `RESULT: PASS`.
 
+## Layout
+
+Where this plugin keeps things. Folders appear when their command first runs. Full table: https://github.com/xenonkfr/zotero-research-writing/blob/main/docs/GUIDE.md#4-where-everything-lives
+
+- `research.config.json`: every path the commands use (plan, docs, bibs, tex, results, sources).
+- `plan.md` (method in section 5, "Paper outline"), `decisions.md`, `verification.md`, `open-items.md`.
+- `bib/`: bib files and `bib_verification_log.md`. `checks/`: gap checks from `/find-gap`.
+- `reviews/`: `/mock-review` reports. `worklog.md`: `/revise` log. `figures/`: `/figure` outputs and scripts.
+- `audits/`: `/audit-citations` reports and cached paper text; git-ignored, local only, never commit.
+<!-- Your own folders, one line each: - folder/: what it holds -->
+
 ## Project notes
 
 <!-- Scope, research questions, target venues and deadlines go in plan.md. Put conventions that are specific to this project here. -->

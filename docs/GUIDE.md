@@ -60,7 +60,7 @@ What it creates:
 | `checks/` | One file per gap check. Never edited after commit |
 | `bib/references_papers.bib`, `bib/references_web.bib` | BibTeX, built from fetched metadata |
 | `bib/bib_verification_log.md` | Where each bib entry's metadata came from |
-| `CLAUDE.md` | A short pointer to the rules, for Claude |
+| `CLAUDE.md` | A short pointer to the rules and a layout map of where files live, for Claude |
 | `main.tex`, `references.bib`, `results.md` | Only with `--paper`: the paper, its placeholder bib, and the results file |
 
 It never overwrites a file that exists.
@@ -255,7 +255,9 @@ In a folder that already has `.tex` or `.bib` files:
 /research-init adopt
 ```
 
-It finds the main `.tex` files and the bib files they use, writes `research.config.json` to match, creates only the files that are missing, binds the Zotero collection, and runs the checker. It never changes an existing file. The one exception is filling an empty `zotero.collection_key` in a config that already exists.
+It finds the main `.tex` files and the bib files they use, writes `research.config.json` to match, creates only the files that are missing, binds the Zotero collection, and runs the checker. It changes no existing file, with two exceptions: it fills an empty `zotero.collection_key` in a config that already exists, and it can add a short "Layout" section to `CLAUDE.md`.
+
+The Layout section says where the plugin's files and folders are. If your `CLAUDE.md` has no `Layout` heading, adopt shows the section and adds it at the end only if you say yes. It also lists your other top-level folders and asks what each holds; only the ones you describe get a line. Adopt creates no `CLAUDE.md`. A project set up before 0.7.0 gets the section by running `/research-init adopt` again, or by copying it from `templates/CLAUDE.md`.
 
 Expect a backlog of "citations have no location yet". That is normal for an adopted paper and is not a failure. Clear it over time with `/check-citations --fix`, or leave it.
 
