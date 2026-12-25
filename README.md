@@ -82,7 +82,7 @@ Project settings live in `research.config.json`:
 | `numbers` | `true`: the checker compares each number tagged `% [results: <id>]` in the tex with that row of the results file, lists untagged numbers that match no row, and checks that the files named on the results `Source:` lines exist and lie under `sources`. Only WARN and INFO lines. Default `false`: off |
 | `codebook` | The data codebook (e.g. `data/codebook.md`), a table that says what each data column means. With it set, the checker warns about `.csv` columns under `sources.data` that it does not define. Default `""`: off |
 | `sources.method` | Files that describe the method, read together with the plan's Method section |
-| `sources.data`, `sources.code` | Where figure data and experiment code live |
+| `sources.data`, `sources.analysis`, `sources.code` | Where figure data, the analysis scripts that make the results file, and the experiment code (a path or a repo link) live |
 | `strict` | `true`: a citation with no location is a FAIL, not backlog |
 | `verified_claim_docs` | Files where a ✓ line must cite a key |
 | `claim_line_exempt_prefixes` | Line starts exempt from the ✓ rule (legend, table headers) |
@@ -107,7 +107,7 @@ Example for a paper project:
   "tex": ["main.tex"],
   "results": "results.md",
   "codebook": "data/codebook.md",
-  "sources": {"method": ["notes/method.md"], "data": ["data/"], "code": ["code/"]},
+  "sources": {"method": ["notes/method.md"], "data": ["data/"], "analysis": [], "code": ["code/"]},
   "paper": {"venue": "ExampleConf 2027", "page_limit": 8, "cutoff_date": "2026-09-01", "anonymous": true},
   "zotero": {"collection": "My Paper", "collection_key": "AB12CD34", "pdf_folder": "D:/Zotero_Library/My Paper"}
 }
@@ -161,7 +161,7 @@ Facts come only from sources opened in the session. Bib entries are built from f
 - **Literature lookups.** `/find-gap` and `/add-papers` query `export.arxiv.org`, `arxiv.org`, `api.crossref.org`, `doi.org` and `api.semanticscholar.org`, and may open venue pages and run web searches. Queries contain your search terms and paper identifiers; the citation lookups on Semantic Scholar send the arXiv id or DOI of each work they start from.
 - **Local scripts.** `scripts/check_citations.py` (reads the files named in the config, the open-items register and, with `codebook` set, the codebook and the first line of each `.csv` under `sources.data`; with a figures manifest present, it reads the manifest, hashes the bytes of the scripts and data files the manifest names without running them, and reads the listed rows of the results file; with `numbers` set, it reads the numbers in the tex files and the results file, and checks the existence of the Source paths named in it without opening those files), `scripts/save_review.py` (writes one new file in `reviews/`), `scripts/commit_gate.py` (the hook) and `scripts/audit_citations.py` (`/audit-citations`; reads the tex and bib files, reads item metadata and PDF full text from Zotero desktop on `localhost:23119`, and writes only under `audits/`). All are standard-library Python.
 - **`/audit-citations`** sends the cited sentences and the cited papers' full text to the model provider your Claude Code session already uses, as any file Claude reads would be. If the project's collection is in a group library, or a project without a collection key falls back to your group libraries, that includes PDFs other members added under their own sharing terms. The script talks to Zotero on `localhost` directly, never through a system proxy. Without `--online` it sends nothing anywhere else. With `/audit-citations --online` it also sends, for each bib entry cited in the audited section, its DOI to `api.crossref.org`, or, when it has no DOI or a new-style arXiv DOI, its arXiv id to `export.arxiv.org` (only new-style ids such as `2101.12345` are recognised; Crossref gets one DOI per request, arXiv up to 50 ids per request three seconds apart, with a User-Agent that gives this plugin's repository name, version and URL and no email; requests go to those two hosts only, with no redirects elsewhere, and through your system proxy if one is set), so those services can see which papers the section cites; titles, sentences and your text are not sent. The cached text in `audits/.cache/` stays on your computer; `audit_citations.py clean` deletes it.
-- **`/figure`** runs the plotting scripts it writes under `figures/` without asking each time, and may run `dot` and `pdflatex`. It does not run your experiment code.
+- **`/figure`** runs the plotting scripts it writes under `figures/` without asking each time, and may run `dot` and `pdflatex`. It does not run your analysis scripts or experiment code.
 - Your API key is stored in the OS credential store. It is not written to any project file.
 
 ## Tests

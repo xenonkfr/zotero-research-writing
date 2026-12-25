@@ -46,7 +46,7 @@ In an empty folder (or your project folder):
 /research-init "My Paper" --paper    # the same, plus a LaTeX paper template
 ```
 
-It asks up to five things in one message: the Zotero collection name, the PDF folder, venues to watch, whether to make a git repository, and where your method notes, data and code are. You can skip the last three.
+It asks up to five things in one message: the Zotero collection name, the PDF folder, venues to watch, whether to make a git repository, and where your method notes, data, analysis scripts and experiment code are. You can skip the last three.
 
 What it creates:
 
@@ -116,7 +116,8 @@ It shows the old and new name and key, waits for your yes, edits only the `zoter
 | **Results** (every number in the paper) | `results.md` | `results` | You, from your experiments | `/outline`, `/draft-section`, `/mock-review`, `/revise` |
 | Raw data, experiment logs | Your own folders, e.g. `data/` | `sources.data` | You | `/figure` (as a figure's `data_source`) |
 | **Data codebook** (what each data column means) | e.g. `data/codebook.md` | `codebook` | You | The checker (header rows of the `.csv` files under `sources.data`), `/draft-section`, `/mock-review`, `/revise`, `/figure` |
-| Experiment code | Your own folders, e.g. `code/` | `sources.code` | You | Named in the results file. Never run by the plugin |
+| Analysis scripts (turn data into the results file and figures) | Your own folders, e.g. `code/` or `analysis/` | `sources.analysis` | You | Named in the results file's `Source:` lines. Never run by the plugin (`/figure` runs only the plotting scripts it writes under `figures/`) |
+| Experiment code (the system you ran) | Your own folders, or a repo link | `sources.code` | You | Named in the results file. Never run or fetched by the plugin |
 | Paper outline | `plan.md`, section "Paper outline" | fixed heading | `/outline` | `/draft-section`, `/figure`, `/mock-review` |
 | Paper source | `main.tex` and what it `\input`s | `tex` | `/draft-section`, `/revise`, `/format-check`, you | the checker, `/mock-review` |
 | Figures and their scripts | `figures/<figure_id>.*` | fixed | `/figure` | `/draft-section` |
@@ -143,7 +144,8 @@ A paper project's config, filled in:
   "sources": {
     "method": ["notes/method.md"],
     "data": ["data/"],
-    "code": ["code/"]
+    "analysis": ["analysis/"],
+    "code": ["https://github.com/you/experiment"]
   },
   "paper": {"venue": "ExampleConf 2027", "page_limit": 8, "cutoff_date": "2026-09-01", "anonymous": true},
   "zotero": {"collection": "My Paper", "collection_key": "AB12CD34", "pdf_folder": "D:/Zotero_Library/My Paper"}
@@ -157,7 +159,7 @@ A paper project's config, filled in:
 ```
 ## Accuracy on ExampleBench
 
-Source: `data/accuracy.csv`, made by `python code/eval.py --split test` on 2026-01-15.
+Source: `data/accuracy.csv`, made by `python analysis/eval.py --split test` on 2026-01-15.
 
 | id | method | dataset | metric | value | unit | n | note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -166,7 +168,7 @@ Source: `data/accuracy.csv`, made by `python code/eval.py --split test` on 2026-
 
 A number that is not in this file does not go in the paper. The command leaves `% TODO results [OI-n]: ...` instead (no id when the register is off). Full format: `skills/research-rules/references/results-format.md`.
 
-The checker warns when `results` or a `sources` path is set but missing, so a moved folder shows up at once.
+The checker warns when `results` or a `sources` path is set but missing, so a moved folder shows up at once. A link starting with `http://` or `https://` in `sources.code` is not checked and nothing fetches it. If your analysis and experiment code share one folder, listing it under `sources.code` alone is still fine.
 
 **The codebook says what each data column means.** It is a Markdown table (`templates/codebook.md`) with `Column | Meaning | Unit | File | Source`, and `/research-init` creates an empty one when you name a data folder. With `codebook` set, the checker reads the codebook and only the first line (the header row) of each `.csv` file named in `sources.data` or under a `sources.data` folder. It never reads data rows, sends nothing anywhere, and warns about every column that has no row with a meaning (never a FAIL, except a `codebook` value that is not a string; at most 50 CSV files and 5,000 folder entries are looked at). Parquet, Excel, JSON and TSV data are not checked. The writing commands never explain a column that has no written meaning: they leave `% TODO results [OI-n]` and add a `needs-author` item (with the register off, a `% TODO results` marker with no id).
 
