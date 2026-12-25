@@ -14,7 +14,7 @@ New here? The [end-to-end guide](docs/GUIDE.md) walks through setup, tying a pro
 | Component | Type | What it does |
 | --- | --- | --- |
 | `research-rules` | Skill (auto) | Citation format, legend, source rules, Zotero storage rules |
-| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `open-items.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template and `results.md`. Naming a data folder adds an empty data codebook. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file |
+| `/research-init [title] [--paper] [adopt]` | Skill (command) | Scaffolds `research.config.json`, `plan.md`, `decisions.md`, `open-items.md`, `verification.md`, `bib/`, `checks/`, and the Zotero collection. `--paper` adds a LaTeX paper template and `results.md`. Naming a data folder adds an empty data codebook. In a directory that already has `.tex` or `.bib` files it adopts them and changes no existing file, except adding a short layout map to `CLAUDE.md` if you say yes |
 | `/research-init bind [collection]` | Skill (command) | Checks which Zotero collection the project is tied to, or ties it to another one |
 | `/find-gap <topic or file>` | Skill (command) | Gap and prior-work check → one new file, `checks/YYYY-MM-DD-<topic>.md`. Changes nothing else |
 | `/add-papers <ids, DOIs, URLs, query>` | Skill (command) | Metadata → bib entry → log row → Zotero, metadata only |
