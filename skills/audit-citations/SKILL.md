@@ -12,7 +12,7 @@ allowed-tools:
 
 # Audit citations
 
-Run every command from the project root (the directory with `research.config.json`). Use `python3` if `python` is not found. The script needs only the standard library. Below, `AUDIT` means `python "${CLAUDE_PLUGIN_ROOT}/scripts/audit_citations.py"`.
+Run every command from the project root (the directory with `research.config.json`). Use `python3` if `python` is not found. The script needs only the standard library. Below, `AUDIT` means `python "${CLAUDE_PLUGIN_ROOT}/scripts/audit_citations.py"`. Run one command per tool call: never join commands with `&&`, `||` or `;`, and do not put `cd` in front of a command. To retry with `python3`, make a new call.
 
 `$ARGUMENTS` may hold `--section <name>` (passed to `rows`), `--text-dir <folder>` (passed to `fetch`, which then reads `<key>.txt` files from that folder instead of Zotero) and `--online` (passed to `bib`). Pass `--online` only when the user typed it.
 

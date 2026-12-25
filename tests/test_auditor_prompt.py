@@ -47,6 +47,12 @@ class AuditorPrompt(unittest.TestCase):
         for bad in ("hook", "router", "mod "):
             self.assertNotIn(bad, low)
 
+    def test_skill_runs_one_command_per_call(self):
+        skill = read(ROOT / "skills" / "audit-citations" / "SKILL.md")
+        self.assertIn("Run one command per tool call", skill)
+        self.assertIn("never join commands with `&&`, `||` or `;`", skill)
+        self.assertIn("do not put `cd` in front of a command", skill)
+
     def test_skill_handles_unread(self):
         skill = read(ROOT / "skills" / "audit-citations" / "SKILL.md")
         self.assertIn('"unread": true', skill)
