@@ -2324,8 +2324,9 @@ class NumbersUnreadPowers(NumbersBase):
                  (r"81.4 ($10^{-5}$)", r"81.4 ($10^{-4}$)")]
         for left in (r"3.2_{0.1}", r"3.2^{\ddagger}", r"3.2\mathbin{\times}", r"3.2\text{ x }", r"3.2\cdotp",
                      r"3.2\ast", "3.2X", r"3.2\%\times", "3.2~[0.1,0.4]\\times", r"3.2\mathbin{\pm}0.1\times",
-                     r"3.2\mathbin{\otimes}", r"3.2\mymul", "3.2 "):
-            tail = "10^{-5}$" if left.endswith(("\\times", "}", "cdotp", "ast", "X", "mymul", " ")) else r"\times10^{-5}$"
+                     r"3.2\mathbin{\otimes}"):
+            signed = left.endswith(("\\times", "times}", "x }", "cdotp", "ast", "X", "otimes}"))
+            tail = "10^{-5}$" if signed else r"\times10^{-5}$"
             text = "$" + left + tail
             cases.append((text, text.replace("-5}", "-4}")))
         for value, tex in cases:
@@ -2333,9 +2334,9 @@ class NumbersUnreadPowers(NumbersBase):
             self.one_warn("3.2" if value.startswith("$3.2") else value, tex)
 
     def test_an_exponent_that_is_not_a_plain_integer(self):
-        for text in (r"$10^{-2.5}$", r"$10^{-k}$", r"$10^{n}$", "10^45", r"\SI{3.2}{10^5\metre}",
-                     r"$x^{10^{-3}}$", r"$\times 10^{-3}$ 10", "lr 1e-3x"):
-            self.assertIn(self.UNREAD_LINE, self.one_warn("10", text), text)
+        for text in (r"$10^{-2.5}$", r"$10^{-k}$", r"$10^{n}$", "10^45"):
+            self.one_warn("10", text)
+            self.assertIn(self.UNREAD_LINE, self.one_warn("1e-3", text), text)
 
     def test_an_unread_power_in_the_value_cell(self):
         for value in (r"$3.2_{0.1}\times10^{-5}$", r"$10^{-k}$"):
@@ -2430,6 +2431,77 @@ class NumbersReviewFixes(NumbersBase):
         self.assertIn("outside the project", mod.source_problem(self.tmp, "data/o*/secret.csv", src))
         self.assertIsNone(mod.source_problem(self.tmp, "data/*/*.csv", src))
         self.assertIsNone(mod.source_problem(self.tmp, "data/**/*.csv", src))
+
+
+# Each entry: (results value, tex line, outcome). "ok": no WARN. "warn": one WARN, either kind.
+# "unread": the WARN says the value was not compared.
+def both(left, right, *plain):
+    """The same form on both sides: right exponent ok, wrong exponent warns."""
+    return [(left, left, "ok" if right else "unread"), (left, left.replace("-5", "-4"), "warn")] + [
+        (p, left.replace("-5", "-4"), "warn") for p in plain]
+
+
+CASES = (
+    # a wrong exponent in a form that is read, or that cannot be
+    both(r"$3.2\times10^{-5}$", True, "3.2") + both("3.2e-5", True, "3.2")
+    + both(r"$3.2\mathrm{e-5}$", True, "3.2") + both(r"$3.2\text{e-5}$", True, "3.2")
+    + both("3.2 e-5", True, "3.2") + both(r"$3.2\mathrm{e}{-5}$", True) + both(r"$3.2\text{e}-5$", True)
+    + both(r"$10^{-5}$--$3\times10^{-3}$", True) + both(r"$p<10^{-5}$ ($n=5$)", True)
+    + [c for form in (r"$3.2_{0.1}\times10^{-5}$", r"$3.2^{\ddagger}\times10^{-5}$", r"$3.2\mathbin{\times}10^{-5}$",
+                      r"$3.2\text{ x }10^{-5}$", r"$3.2\cdotp10^{-5}$", r"$3.2\ast10^{-5}$", "$3.2X10^{-5}$",
+                      r"$3.2\%\times10^{-5}$", r"$3.2~[0.1,0.4]\times10^{-5}$", r"$3.2\mathbin{\pm}0.1\times10^{-5}$",
+                      r"$3.2\mathbin{\otimes}10^{-5}$") for c in both(form, False, "3.2")]
+    + [("3.2e-5", t, "ok") for t in (
+        r"$3.2~(0.1)\times10^{-5}$", r"$3.2(1)\times10^{-5}$", r"$3.2_{(0.1)}\times10^{-5}$",
+        r"$3.2\times10^{\text{-5}}$", r"$3.2\times10^{\mathrm{-5}}$", r"$3.2 \mathrm{e-5}$", r"$3.2\,e-5$")]
+    + [("1.5e-3", r"$1.5-2.5\times10^{-3}$", "ok"), ("100", r"steps 100--$3\times10^{4}$", "ok"),
+       ("3e4", r"steps 100--$3\times10^{4}$", "ok"), ("10", r"10$^{2}$", "warn"), ("0.0001", r"$10^{-3}$", "warn"),
+       ("5", r"5\%$-3$", "ok"), ("-3", r"5\%$-3$", "ok"), ("82.3", r"81.4\%--82.3\%", "ok"),
+       ("81.4", r"$81.4^{\pm0.3}$", "ok"), ("81.4", r"$\approx81.4$", "ok")]
+    # a plain value beside powers it has nothing to do with
+    + [("81.4", t + " & 81.4 \\\\", "ok") for t in (
+        r"\multirow{2}{*}{$10^{-4}$}", r"\cellcolor{gray!20}$10^{-4}$", r"\multirow{3}{*}{$3\times10^{-4}$}",
+        r"\rowcolor{gray!10} $10^{-4}$", r"\textcolor{blue!50}{$10^{-4}$}", r"Loss ($\times10^{-3}$)",
+        r"Time ($\times 10^3$ s)", r"MSE $\times10^{2}$ $\downarrow$", r"$\alpha\cdot10^{-4}$", r"$n\times10^{4}$",
+        r"$O(10^n)$", r"$\{1,3\}\times10^{-4}$", r"\texttt{run\_1e-4}", r"\texttt{lr1e-4}", r"\texttt{exp-1e-4}")]
+    + [("81.4", t, "ok") for t in (
+        r"At the $10^\text{th}$ epoch it reaches 81.4.", r"At the $10^\mathrm{th}$ epoch: 81.4.",
+        r"the 10$^{\rm th}$ epoch gives 81.4", r"the $10^{\textit{th}}$ run, 81.4", r"81.4, with $\alpha\cdot10^{-4}$",
+        r"81.4 (over $10^{4}$ runs)", r"81.4\% at $\times10^{3}$ scale")]
+    + [("3e-4", r"\multirow{3}{*}{$3\times10^{-4}$} & 81.4", "ok"), ("1e-4", r"\cellcolor{gray!20}$10^{-4}$", "ok"),
+       ("1e-4", r"\multirow{2}{*}{$10^{-4}$} & 81.4", "ok"), ("1e-4", "**$10^{-4}$**", "ok")]
+    + [("10", t, "ok") for t in (r"10$^{*}$", r"10$^{\dagger}$", r"10$^{1,2}$", r"$10^\mathrm{th}$",
+                                  r"10$^{\rm th}$", r"$\times 10^{-3}$ and 10")]
+    # the value itself is what the unread power belongs to
+    # a number right before a power may be multiplied by it: 3.2 10^{-5}, 3.2\mymul10^{-5}
+    + [("3.2", t, "unread") for t in (r"$3.2 10^{-4}$", r"$3.2~10^{-4}$", r"$3.2\mymul10^{-4}$")]
+    + [("81.4", t, "ok") for t in (r"$81.4 \le 10^{4}$", r"$81.4 \to 10^{4}$")]
+    # the 10 of a power that is not read is no plain number; a value with an exponent is not compared
+    + [("10", t, "warn") for t in (r"$10^{-2.5}$", r"$10^{-k}$", r"$10^{n}$", "10^45", r"\SI{3.2}{10^5\metre}")]
+    + [("1e-5", t, "unread") for t in (r"$10^{-2.5}$", r"$10^{-k}$", "10^45")]
+    + [("10", r"$x^{10^{-3}}$", "warn"), ("3.2e5", r"\SI{3.2}{10^5\metre}", "ok"), ("3.2e4", r"\SI{3.2}{10^5\metre}", "warn"),
+       ("3.2", r"$3.2\times10^{-k}$", "unread"), ("3.2e-5", r"$3.2\times10^{-k}$", "unread"),
+       ("3.2e-3", r"Loss ($\times10^{-3}$) & 3.2", "unread"), (r"$10^{-k}$", "10", "unread")]
+)
+
+
+class NumbersEveryReportedForm(NumbersBase):
+    def test_tagged_lines(self):
+        res = "| id | value |\n| - | - |\n" + "".join(f"| r{i} | {v} |\n" for i, (v, _, _) in enumerate(CASES))
+        tex = "".join(f"{t} % [results: r{i}]\n" for i, (_, t, _) in enumerate(CASES))
+        code, out = self.numbers(tex, results=res)
+        got = {}
+        for line in self.numwarns(out):
+            m = re.match(r"WARN  numbers: main\.tex:(\d+): (.*)", line)
+            if m:
+                got.setdefault(int(m.group(1)) - 1, []).append(m.group(2))
+        self.assertEqual(code, 0)
+        for i, (value, text, want) in enumerate(CASES):
+            warns = got.get(i, [])
+            with self.subTest(value=value, tex=text):
+                self.assertEqual(len(warns), 0 if want == "ok" else 1, warns)
+                if want == "unread":
+                    self.assertIn("not compared", warns[0])
 
 
 class NumbersByteIdentity(Tmp):

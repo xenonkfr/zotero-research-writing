@@ -134,8 +134,10 @@ exit code does not change, also with "strict"; any other value of "numbers" is a
     compared by sign, value and written digits: 3.2e-5 matches 0.32e-4 and 0.000032, not
     3.2e-4 or 3.20e-5. A power of ten alone (10^{-4}) is compared with a tagged row
     but is not listed or counted as an untagged number. A power of ten is read in full,
-    alone or with the number it multiplies; when a tagged line or its value cell holds one
-    that cannot be read, the tag gets a WARN saying it was not compared.
+    alone or with the number it multiplies. One that cannot be read leaves its tag "not
+    compared" (a WARN) only when it may belong to the value: it is in the value cell; or the
+    matching number on the line stands in the same term (no &, relation, comma or word
+    between); or the value has an exponent and nothing on the line matches it.
   - The results file is a Markdown table (or a CSV) with id and value columns, in any
     order. A file whose only table is inside <!-- --> (the untouched template) has no
     rows yet: no WARN until a tag exists. One WARN for a table with an id column but no value
@@ -227,7 +229,6 @@ NUM_RANGE = re.compile("(\\d(?:\\s|~|\\$|\\\\[,;!]|[{}])*\\\\?%)(?:[${}]*(?:--+|
 # The last group but one is a power of ten standing alone; the last is an e-notation exponent (3.2e-5).
 NUM_TOKEN = re.compile("(-)?(?:\x00(-?\\d+)|(?:(\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(\\.\\d+)?|(\\.\\d+))"
                        "(?:[eE]([+\\-\u2212]?\\d{1,4})(?![A-Za-z0-9_]))?)")
-NUM_SIGNED_E = re.compile("[eE][+\\-\u2212]\\d")
 # Powers of ten. Each one whose exponent can be read becomes a single private-use character
 # first; it is then joined to the number it multiplies, or read alone, or reported as unread.
 _N = r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?|\.\d+"
@@ -252,26 +253,32 @@ NUM_PRODUCT = re.compile(
     "(?:\\\\times(?![A-Za-z])|\\\\cdot(?![A-Za-z])|[\u00d7\u00b7\u22c5]|[x*](?=\\s*" + _P + "))" + _GAP +
     "(" + _P + ")")
 NUM_ALONE = re.compile(_P)
-# A power of ten that is left has an exponent that was not read, unless it only carries a mark.
+# A power of ten that is left has an exponent that was not read, unless its superscript is only a
+# mark or a word (10^{*}, 10^\text{th}, a footnote list 10^{1,2}).
 NUM_POWER_LEFT = re.compile(
-    _NOT_IN_NUMBER + r"10\s*\}?\s*\$?\s*(?:\^\s*(\{(?:[^{}]|\{[^{}]*\})*\}?|\\[A-Za-z]+|\S)"
-    r"|\\textsuperscript\s*(\{[^{}]*\}))")
-NUM_ONLY_MARK = re.compile(
-    "\\{?(?:\\s|\\$|,|\\*|\u2020|\u2021|\\\\(?:d?dagger|circ|ast|star|bullet|diamond|prime|S|P)(?![A-Za-z])"
-    r"|\\(?:text|mathrm|textrm)\s*\{[A-Za-z,\s*]*\}|st|nd|rd|th)*\}?")
-# What may stand between a power of ten and whatever multiplies it.
-NUM_OPERATORS = frozenset(("times", "cdot", "cdotp", "ast", "star", "otimes", "odot", "bullet", "pm", "mp"))
-NUM_RELATIONS = frozenset((
-    "approx", "sim", "simeq", "cong", "equiv", "propto", "le", "leq", "leqslant", "ge", "geq", "geqslant", "ll", "gg",
-    "lesssim", "gtrsim", "ne", "neq", "lt", "gt", "in", "to", "rightarrow", "leftarrow", "Rightarrow", "mapsto",
-    "uparrow", "downarrow", "\\"))
-NUM_END_COMMAND = re.compile(r"\\([A-Za-z]+|[,;:!> \\])$")
+    _NOT_IN_NUMBER + r"10\s*\}?\s*\$?\s*(?:\^\s*|\\textsuperscript\s*)"
+    r"((?:\\[A-Za-z]+\s*)*(?:\{(?:[^{}]|\{[^{}]*\})*\}?|\\[A-Za-z]+|\S))")
+# A multiplication sign right before a power of ten: what it multiplies was not joined to it.
+# "x" and "*" (and, before a number that has an exponent, "\pm") count only after a number.
+_GLUE = (r"(?:\s|~|\$|[{}()\[\]^_]|\\[,;:!> ]|\\(?:text|textrm|mathrm|mathbf|mathbin|boldsymbol|bm|textbf"
+         r"|ensuremath|left|right|[Bb]igg?[lr]?|q?quad)(?![A-Za-z]))*")
+_SIGNS = r"(?:\\(?:times|cdot|cdotp|ast|star|otimes|odot|bullet)|[\u00d7\u00b7\u22c5\u2217\u2715\u2a2f])"
+NUM_TIMES = re.compile(r"(?:" + _SIGNS + r"|(?:\d|\\%)" + _GLUE + r"[xX*])" + _GLUE + "$")
+NUM_TIMES_OR_PM = re.compile(r"(?:" + _SIGNS + r"|(?:\d|\\%)" + _GLUE + r"(?:[xX*\u00b1]|\\pm|\\mp))" + _GLUE + "$")
+# A number right before a power of ten, with at most spacing or an unknown command between.
+NUM_BESIDE = re.compile(
+    r"(?:\d|\\%)(?:\s|~|\$|\\[,;:!> ]|\\(?!(?:approx|sim|simeq|le|leq|ge|geq|ll|gg|to|in|rightarrow|uparrow"
+    r"|downarrow)(?![A-Za-z]))[A-Za-z]+)+$")
+# What ends the term a power of ten belongs to: a table cell or row, a relation, punctuation
+# outside brackets, or a word. A number in the same term as an unread power is in doubt.
+NUM_APART = re.compile(r"&|\\\\|=|<|>|;|\.\s|,\s(?![^()\[\]]*[\])])|(?<![\\A-Za-z])[A-Za-z]{2,}")
 NUM_OPENED = re.compile(r"(?:\s|~|\$|[{}]|\\[,;:!> ]|\\(?:left|[Bb]igg?l?|mathrm|mathbf|boldsymbol|bm|text|textbf"
                         r"|ensuremath)(?![A-Za-z]))+$")
-# e-notation and signs wrapped in a font command: 3.2\mathrm{e}{-5}, 10^{\text{-5}}
+# e-notation and signs wrapped in a font command: 3.2\mathrm{e-5}, 3.2\text{e}{-5}, 10^{\text{-5}}
 _FONT = r"\\(?:text|textrm|mathrm|mbox)\s*"
-NUM_ROMAN_E = re.compile(r"(\d)\s*" + _FONT + "\\{\\s*[eE]\\s*\\}\\s*(?:\\{\\s*([-+\u2212]?)\\s*(\\d{1,4})\\s*\\}"
-                         "|([-+\u2212])\\s*(\\d{1,4}))")
+NUM_ROMAN_E = re.compile(r"(\d)(?:\s|~|\\[,;!])*" + _FONT + "\\{\\s*[eE]\\s*(?:\\}\\s*\\{?)?\\s*([-+\u2212]?)\\s*"
+                         r"(\d{1,4})(?:\s*\})?")
+NUM_SPACED_E = re.compile("(\\d)(?:\\s|~|\\\\[,;!])+[eE](?=[-+\u2212]\\d)")
 NUM_WRAPPED = re.compile("(?<![\\d.])(10\\s*\\}?\\s*\\$?\\s*\\^\\s*\\{\\s*)" + _FONT + "\\{\\s*([-+\u2212]?\\s*\\d*)\\s*\\}")
 NUM_SUPER = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b"
 NUM_UNICODE_POWER = re.compile("(?<![\\d.])10([\u207a\u207b]?[" + NUM_SUPER[:10] + "]+)")
@@ -475,34 +482,24 @@ def power_of(groups):
     return int(d3) if d3 is not None else exponent(s4, d4)
 
 
-def multiplied(before, numbers=True):
-    """Whether what comes before a number multiplies it: an operator or, with numbers, a number."""
-    s, digits = before[-300:], numbers
-    while s:
-        c = s[-1]
-        if c.isspace() or c in "~${}^_)]":
-            s = s[:-1]
-        elif c in "([":
-            s, digits = s[:-1], False  # 81.4 (10^4 runs) is unclear; 3.2 \ast (10^4) is a product
-        elif s.endswith("**"):
-            s = s.rstrip("*")  # Markdown bold
-        else:
-            m = NUM_END_COMMAND.search(s)
-            if not m:
-                break
-            if m.group(1) in NUM_OPERATORS:
-                return True
-            if m.group(1) in NUM_RELATIONS:
-                return False
-            s = s[:m.start()]
-    if not s:
-        return False
-    c = s[-1]
-    if c in "\u00d7\u00b7\u22c5\u2217\u2715\u2a2f\u00b1\u2213" or (c == "*" and len(s) > 1):
-        return True
-    if c in "xX":
-        return len(s) == 1 or not s[-2].isalpha()
-    return digits and (c.isdigit() or c == "%")
+def is_exponent(superscript):
+    """Whether what stands above a 10 is an exponent: a number, a sign or a single letter."""
+    bare = re.sub(r"\\[A-Za-z]+|[{}$\s]", "", superscript)
+    return "," not in bare and re.search("[-+\u2212\\d]|^[A-Za-z]$", bare) is not None
+
+
+def merged_marks(text, spans):
+    """text with "\x01" before and "\x02" after each span; spans that overlap become one."""
+    out, done = [], 0
+    for start, end in sorted(spans):
+        if out and start <= done:
+            if end > done:
+                out[-2:] = [out[-2] + text[done:end], "\x02"]
+                done = end
+            continue
+        out += [text[done:start], "\x01", text[start:end], "\x02"]
+        done = end
+    return "".join(out) + text[done:]
 
 
 def product_text(m, both):
@@ -521,7 +518,7 @@ def product_text(m, both):
         if not opening.endswith(("(", "[")):
             return m.group(0)
         opening = opening[:-1]
-    if multiplied(opening if brackets > 0 else before, numbers=False):
+    if NUM_TIMES_OR_PM.search((opening if brackets > 0 else before)[-300:]):
         return m.group(0)
     k = ord(m.group(5)) - POWER_ZERO
     out = f"{m.group(1)}e{k:+d}"
@@ -542,7 +539,7 @@ def siunitx_text(m):
     arg = m.group(1).replace("+-", "\\pm ").replace("{,}", ",")
     arg = re.sub("(^\\s*|[\\d.)]\\s*)[eEdD]\\s*(?=[+\\-\u2212]?\\s*\\d)", r"\1e", arg)
     unit = m.group(2) if m.re.groups > 1 else ""
-    unit = f" {unit} " if NUM_POWER_LEFT.search(unit) else ""  # a power in the unit is not dropped unseen
+    unit = f" \\times {unit} " if NUM_POWER_LEFT.search(unit) else ""  # \SI{3.2}{10^5\metre} is 3.2\times10^5
     e = re.fullmatch("(.*?)e\\s*([+\\-\u2212]?)\\s*(\\d{1,4})\\s*", arg, re.S)
     if not e:
         return f" {arg} {unit}"
@@ -555,7 +552,8 @@ def siunitx_text(m):
 
 
 def read_numbers(text, both=False):
-    """(the numbers in a piece of tex or a results cell, whether a power of ten was not read).
+    """(the numbers in a piece of tex or a results cell, whether a power of ten was not read,
+    the numbers that no unread power can belong to).
 
     The numbers are normalised strings in order, a power of ten that stands alone as "10^-5".
     The same steps are used for tex and for value cells, so numbers compare as text and are
@@ -563,8 +561,10 @@ def read_numbers(text, both=False):
     becomes "3.2e-5" (see same_number). both: see product_text."""
     t = NUM_UNICODE_POWER.sub(
         lambda m: "10^{" + m.group(1).translate(str.maketrans(NUM_SUPER, "0123456789+-")) + "}", text)
-    t = NUM_ALONE.sub(" ", t).replace("\x00", " ")
-    t = NUM_ROMAN_E.sub(r"\1e\2\3\4\5", t)
+    t = NUM_ALONE.sub(" ", t)
+    t = re.sub("[\x00-\x02]", " ", t)  # used as marks below
+    t = NUM_ROMAN_E.sub(r"\1e\2\3", t)
+    t = NUM_SPACED_E.sub(r"\1e", t)
     t = NUM_WRAPPED.sub(r"\1\2", t)
     t = NUM_SIUNITX.sub(siunitx_text, t)
     t = NUM_NUM.sub(siunitx_text, t)
@@ -574,50 +574,61 @@ def read_numbers(text, both=False):
     t = NUM_DEV.sub(r" \\pm \1 ", t)
     t = NUM_TEN.sub(lambda m: chr(POWER_ZERO + power_of(m.groups())), t)
     t = NUM_PRODUCT.sub(lambda m: product_text(m, both), t)
-    unread = False
+    doubt = []  # the spans of the terms that hold a power of ten that was not read
 
-    def alone(m):
-        nonlocal unread
-        if multiplied(m.string[:m.start()]):
-            unread = True
-            return " "
-        return f"\x00{ord(m.group(0)) - POWER_ZERO} "
+    def multiplied(at):
+        before = t[max(0, at - 300):at]
+        return bool(NUM_TIMES.search(before) or NUM_BESIDE.search(before))
 
-    t = NUM_ALONE.sub(alone, t)
-    if any(not NUM_ONLY_MARK.fullmatch(m.group(1) or m.group(2)) for m in NUM_POWER_LEFT.finditer(t)):
-        unread = True
+    def term_start(at):
+        return max((a.end() for a in NUM_APART.finditer(t, 0, at)), default=0)
+
+    lone = []  # for each power of ten not joined to a number: whether something multiplies it
+    for m in NUM_ALONE.finditer(t):
+        lone.append(multiplied(m.start()))
+        if lone[-1]:
+            doubt.append((term_start(m.start()), m.end()))
+    for m in NUM_POWER_LEFT.finditer(t):
+        if is_exponent(m.group(1)):
+            doubt.append((term_start(m.start()) if multiplied(m.start()) else m.start(), m.end()))
+    unread = bool(doubt)
+    flags = iter(lone)
+    t = NUM_ALONE.sub(lambda m: " " if next(flags) else f"\x00{ord(m.group(0)) - POWER_ZERO} ", merged_marks(t, doubt))
     t = NUM_RANGE.sub(r"\1 ", t)
     t = NUM_SEP.sub(" ", t)
     t = NUM_MINUS.sub("-", t)
     t = t.replace("$", " ")
     t = NUM_MARK.sub(" ", t)
     blocked = [m.span() for m in NUM_VERSION.finditer(t)]
-    out = []
+    doubted = [m.span() for m in re.finditer("\x01[^\x02]*\x02", t)]
+    out, sure = [], []
+
+    def keep(token, at):
+        out.append(token)
+        if not any(a <= at < b for a, b in doubted):
+            sure.append(token)
+
     for m in NUM_TOKEN.finditer(t):
         s, e = m.span()
-        # an e-notation that is skipped below is a power of ten that was not read
-        signed = (m.group(6) or " ")[0] in "+-\u2212" or NUM_SIGNED_E.match(t, e) is not None
         if any(a < e and s < b for a, b in blocked):
-            unread = unread or signed
             continue
         if m.group(1) and s and (t[s - 1].isalnum() or t[s - 1] in "-_."):
             s += 1  # a hyphen inside a word or range, not a minus sign
         sign = "-" if m.group(1) and s == m.start() else ""
         if m.group(2) is not None:
-            out.append(f"{sign}10^{int(m.group(2))}")
+            keep(f"{sign}10^{int(m.group(2))}", s)
             continue
         prev = t[s - 1] if s else ""
         nxt = t[e] if e < len(t) else ""
         if (prev.isalpha() or (prev and prev in "_^") or t[:s].endswith(("_{", "^{"))
                 or (prev == "-" and s >= 2 and (t[s - 2].isalpha() or t[s - 2] == "_"))  # GPT-4
                 or nxt.isalpha() or (nxt and nxt in "_^") or any(t.startswith(x, e) for x in NUM_LENGTHS)):
-            unread = unread or signed
             continue
         digits = m.group(3).replace(",", "") + (m.group(4) or "") if m.group(3) else m.group(5)
         if m.group(6):
             digits += f"e{exponent(m.group(6), m.group(6).lstrip('+-' + chr(0x2212)))}"
-        out.append(sign + digits)
-    return out, unread
+        keep(sign + digits, s)
+    return out, unread, sure
 
 
 def number_tokens(text, powers=False):
@@ -631,9 +642,10 @@ def value_tokens(cell):
 
 
 def line_tokens(text):
-    """(the numbers of a tex line to list, those a tag may match, whether a power of ten was not read)."""
-    pool, unread = read_numbers(text, both=True)
-    return number_tokens(text), pool, unread
+    """(the numbers of a tex line to list, those a tag may match, whether a power of ten was not read,
+    those no unread power can belong to)."""
+    pool, unread, sure = read_numbers(text, both=True)
+    return number_tokens(text), pool, unread, sure
 
 
 def number_parts(token):
@@ -767,9 +779,10 @@ def collect_numbers(rel, raw, code, comments, in_pre, state):
         if in_pre(n) or not text.strip():
             continue
         readable.add(n)
-        toks, pool, unread = line_tokens(strip_skipped(text))
+        toks, pool, unread, sure = line_tokens(strip_skipped(text))
         if pool or unread:
-            state["num_lines"].append({"file": rel, "line": n, "tokens": toks, "pool": pool, "unread": unread})
+            state["num_lines"].append(
+                {"file": rel, "line": n, "tokens": toks, "pool": pool, "unread": unread, "sure": sure})
     for n, com in sorted(comments.items()):
         for tm in NUM_TAG.finditer(com):
             if code[n - 1].strip():
@@ -1874,11 +1887,14 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
             line = on_line.get((t["file"], t["covers"]), {})
             toks = line.get("pool", [])
             tagged.setdefault((t["file"], t["covers"]), set()).update(row["tokens"])
-            if line.get("unread"):
+            sure = line.get("sure", [])
+            if all(has_number(x, sure) for x in row["tokens"]):
+                entry["ok"] = True
+            elif line.get("unread") and any(
+                    "e" in x or "^" in x or (has_number(x, toks) and not has_number(x, sure)) for x in row["tokens"]):
+                # the unread power could be part of the value: it has one too, or its number stands with it
                 warns.append(f"{where} tag {safe(t['id'])} not compared: the line has a power of ten that could "
                              "not be read")
-            elif all(has_number(x, toks) for x in row["tokens"]):
-                entry["ok"] = True
             else:
                 shown_toks = ", ".join(safe(x) for x in toks[:NUM_SHOWN]) + (", ..." if len(toks) > NUM_SHOWN else "")
                 warns.append(f"{where} tag {safe(t['id'])} expects {safe(row['value'])}; the line has "
