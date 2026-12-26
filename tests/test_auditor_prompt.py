@@ -39,7 +39,7 @@ class AuditorPrompt(unittest.TestCase):
     def test_reading_rules(self):
         for phrase in ("400 lines", "3,200 lines", "offset", "limit", "Grep with line numbers", "100 lines",
                        "numbered lines", '"unread": true', "do not stop reading because Grep found a passage",
-                       "never add it, even if you used Grep",
+                       "never add it, even if you used Grep", "Send that object once",
                        "Quote only words you were shown as the file's own numbered lines",
                        "Return `null` for a row when you read the whole file as numbered lines"):
             self.assertIn(phrase, self.body)
@@ -47,13 +47,23 @@ class AuditorPrompt(unittest.TestCase):
         for bad in ("hook", "router", "mod "):
             self.assertNotIn(bad, low)
 
+    def test_skill_runs_one_command_per_call(self):
+        skill = read(ROOT / "skills" / "audit-citations" / "SKILL.md")
+        self.assertIn("Run one command per tool call", skill)
+        self.assertIn("never join commands with `&&`, `||` or `;`", skill)
+        self.assertIn("do not put `cd` in front of a command", skill)
+
     def test_skill_handles_unread(self):
         skill = read(ROOT / "skills" / "audit-citations" / "SKILL.md")
         self.assertIn('"unread": true', skill)
-        self.assertIn("not read: check by hand", skill)
-        self.assertIn("use `null` for its rows", skill)
+        self.assertNotIn("not read: check by hand", skill)
+        self.assertNotIn("use `null` for its rows", skill)
         self.assertIn("remove that key before saving", skill)
-        self.assertIn("were not checked", skill)
+        self.assertIn("last one that is a complete top-level JSON object", skill)
+        self.assertIn("leave that key's rows out", skill)
+        self.assertIn("leave out that reply's rows whose value is `null`", skill)
+        self.assertIn("`not checked`", skill)
+        self.assertIn("in any JSON object of a reply, not only the last one you chose", skill)
 
 
 class LongEval(unittest.TestCase):

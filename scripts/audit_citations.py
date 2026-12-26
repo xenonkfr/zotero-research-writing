@@ -73,6 +73,9 @@ FOUND = "quote found"
 NOT_FOUND = "no supporting quote found"
 NO_TEXT = "no source text"
 UNREADABLE = "unreadable text"
+NOT_CHECKED = "not checked"
+NOT_CHECKED_NOTE = ("no usable answer was recorded for this row: run /audit-citations again or check it "
+                    "by hand")
 
 SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}")
 # natbib and biblatex forms too; the checker's TEX_CITE knows only the classic ones.
@@ -952,10 +955,13 @@ def check_quotes(rows, status, quotes, cache):
     results, texts = {}, {}
     for r in rows:
         st = status.get(r["key"], {"status": "not fetched"})
-        q, pieces, _ = parse_reply(quotes.get(r["id"]))
+        q, pieces, well_formed = parse_reply(quotes.get(r["id"]))
         res = {"quote": q or None, "note": ""}
         if st["status"] != "ok":
             res["result"] = f"{NO_TEXT} ({st['status']})"
+        elif r["id"] not in quotes or (not q and not well_formed):
+            res["result"] = NOT_CHECKED
+            res["note"] = NOT_CHECKED_NOTE
         elif not q and st.get("truncated"):
             res["result"] = f"{NO_TEXT} (truncated: Zotero indexed {st.get('pages') or 'part'} pages)"
             res["note"] = "no quote in the indexed part"
@@ -1125,10 +1131,10 @@ def uncited_lines(uncited):
 
 
 def write_report(root, rows, meta, bib, results, today, status=None, uncited=None):
-    order = [NOT_FOUND, NO_TEXT, FOUND]
+    order = [NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND]
     group = {g: [] for g in order}
     for r in rows:
-        res = results.get(r["id"], {"result": NOT_FOUND, "quote": None, "note": "no quote was checked"})
+        res = results.get(r["id"], {"result": NOT_CHECKED, "quote": None, "note": NOT_CHECKED_NOTE})
         g = next(g for g in order if res["result"].startswith(g))
         group[g].append((r, res))
     group[FOUND].sort(key=lambda x: not x[1].get("uncovered"))  # stable: flagged rows first
@@ -1165,8 +1171,10 @@ def write_report(root, rows, meta, bib, results, today, status=None, uncited=Non
         out += ["Notes (not counted):", ""] + [f"- {md(b['problem'])}" for b in notes] + [""]
     if not bib:
         out.append("None.")
-    titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
+    titles = {NOT_FOUND: "No supporting quote found", NOT_CHECKED: "Not checked", NO_TEXT: "No source text", FOUND: "Quote found"}
     for g in order:
+        if g == NOT_CHECKED and not group[g]:
+            continue
         extra = f"; {flagged} with parts the quote does not cover" if g == FOUND and flagged else ""
         out += ["", f"## {titles[g]} ({len(group[g])}{extra})", ""]
         if not group[g]:
@@ -1692,8 +1700,8 @@ def cmd_verify(args, root, cfg):
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Stop(f"cannot read quotes from {args.infile}: {e}")
     if isinstance(data, list):
-        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered") if x in d} if "uncovered" in d
-                                    else d.get("quote"))
+        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered") if x in d}
+                                    if "uncovered" in d or "quote" not in d else d["quote"])
                 for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
         raise Stop('quotes file must be a JSON object {"<row id>": "quote", null or {"quote": ..., "uncovered": [...]}}')
@@ -1707,17 +1715,20 @@ def cmd_verify(args, root, cfg):
     if len(unknown) > UNKNOWN_SHOWN:
         print(f"WARN  quotes for {len(unknown) - UNKNOWN_SHOWN} more unknown rows ignored")
     for r in rows:
-        if not parse_reply(data.get(r["id"]))[2]:
+        q, _, ok = parse_reply(data.get(r["id"]))
+        if not ok:
+            what = ("its list of uncovered pieces was ignored" if q
+                    else "no answer could be read from it, so the row is reported as not checked")
             print(f"WARN  reply for row {r['id']} is malformed (want a quote, null or {{\"quote\": ..., \"uncovered\": [...]}}); "
-                  "what could not be read was ignored")
+                  + what)
     for r in rows:
         print(f"{r['id']}\t{r['key']}\t{results[r['id']]['result']}")
     counts = {}
     for res in results.values():
-        g = next((g for g in (NOT_FOUND, NO_TEXT, FOUND) if res["result"].startswith(g)), res["result"])
+        g = next((g for g in (NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND) if res["result"].startswith(g)), res["result"])
         counts[g] = counts.get(g, 0) + 1
     flagged = sum(1 for res in results.values() if res.get("uncovered"))
-    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NO_TEXT, FOUND))
+    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND))
           + f" uncovered_rows={flagged}")
 
 
