@@ -12,7 +12,9 @@ the files those tex files \\input or \\include, plus the open-items register
 With a figures manifest (figures_manifest, default figures/manifest.md, read only
 when the file exists) it also reads that manifest, the bytes of the scripts and data
 files the manifest names (hashed, never parsed or run) and the listed rows of the
-results file; see "Figures" below.
+results file; see "Figures" below. With "numbers" set it also reads the numbers in the
+tex files and the results file, and checks that the files named on its Source lines
+exist (never opened); see "Numbers" below.
 
 Citation format:  [Name](url) [@key, location]
 
@@ -27,14 +29,20 @@ research.config.json keys used here:
   results, sources      (opt-in) paths the paper draws on; a path that is set but
                         missing is a WARN. Their contents are not read, except that
                         with "codebook" set the first line of each .csv under
-                        sources.data is, and that the manifest's named files and
-                        listed results rows are hashed (see "Figures").
+                        sources.data is, that the manifest's named files and
+                        listed results rows are hashed (see "Figures"), and that
+                        with "numbers" set the results file is read (see "Numbers").
+                        An http(s) link in sources.code is not checked and never fetched.
+  A network path (//host/share, \\\\host\\share) is never opened: in docs, bibs, tex, results
+  or sources it is a config error, and in \\input it is a WARN.
   codebook              (opt-in) path of the data codebook; "" or false (the default)
                         turns the codebook reading and report off
   open_items            path of the open-items register (default "open-items.md");
                         "" or false turns the open-items reading and report off
   figures_manifest      path of the figures manifest (default "figures/manifest.md");
                         "" or false turns the figures check off
+  numbers               (opt-in) true: compare the numbers in the tex with the results
+                        file (see "Numbers"); absent, null or false (the default) is off
 Other keys (plan, paper, zotero, ...) are ignored.
 
 A line with ✓ in a verified_claim_docs file needs a [@key], a non-citation link,
@@ -114,10 +122,59 @@ FAIL, the exit code does not change; a malformed "figures_manifest" value is a F
     manifest's folder or below (never when the manifest is in the project root).
     Targets built from a macro are skipped; \\graphicspath is not applied; figures
     inside \\iffalse still count.
+
+Numbers (only when "numbers" is true; every line is a WARN or INFO, never a FAIL, so the
+exit code does not change, also with "strict"; any other value of "numbers" is a FAIL):
+  - A tag "% [results: acc_ours]" (several ids: "[results: a, b]") in a comment covers
+    the line it is on, or, in a comment-only line, the first line after the comment
+    block (a blank line ends the block). Each tagged row's value must appear among the
+    numbers on the covered line, as text: 81.40 does not match 81.4. A tag that covers
+    no line, names an id that is not in the results file, or names a row whose value
+    holds no number is a WARN; a mismatch WARN quotes the line's first 20 numbers.
+  - Scientific notation (3.2e-5, \\num{3.2e-5}, 3.2\\times10^{-5}, 3.2\\cdot10^{-5}, a
+    unicode x or superscript, an exponent shared by (a \\pm b)) is read on both sides and
+    compared by sign, value and written digits: 3.2e-5 matches 0.32e-4 and 0.000032, not
+    3.2e-4 or 3.20e-5. A power of ten alone (10^{-4}) is compared with a tagged row
+    but is not listed or counted as an untagged number. A power of ten is read in full,
+    alone or with the number it multiplies. One that cannot be read leaves its tag "not
+    compared" (a WARN) only when it may belong to the value: it is in the value cell; or the
+    matching number on the line stands in the same term (no &, relation, comma or word
+    between); or the value has an exponent and nothing on the line matches it.
+  - The results file is a Markdown table (or a CSV) with id and value columns, in any
+    order. A file whose only table is inside <!-- --> (the untouched template) has no
+    rows yet: no WARN until a tag exists. One WARN for a table with an id column but no value
+    column, a duplicate id and
+    an empty value. A results file that is unset, outside the project, a folder, not
+    UTF-8, over 64 MiB or without an id column is one WARN; a missing file adds nothing
+    to the existing "results: ... not found" WARN. Numbers are still counted.
+  - Numbers are read from the code text of the tex: siunitx \\num, \\SI and \\qty, "{,}",
+    thousands commas, \\% \\\\ \\pm \\times and \\, \\; \\! ~ (all separators) and minus
+    signs are normalised, then each number is a token. A dash after a percent sign is a range.
+    A superscript \\pm deviation keeps both numbers; +a / -b error bars and marks such as
+    ^{*} or _{\\pm 0.3} are dropped and the main value stays. A math symbol may touch its
+    number (\\approx81.4). Any other token touching a letter, "_" or "^"
+    (H100, GPT-4, x_1), with two dots (3.13.1) or followed by a TeX length unit or a
+    length macro (3pt, 0.5\\linewidth) is skipped. The preamble, verbatim, Verbatim,
+    lstlisting, minted and comment environments, and the arguments of \\cite and \\ref
+    commands, \\label, \\includegraphics, \\input, \\vspace, \\cmidrule and the like are skipped.
+  - Untagged numbers are only listed and counted: the check cannot prove an untagged
+    number is right. A number equal to a value token of some results row is counted; the
+    others are listed as INFO, one line per tex line (at most 200).
+  - Each file named on a "Source:" line of the results file (also bold, or a list item)
+    must exist and lie under some "sources" entry. Each backticked span that names a file
+    with a space is one path; otherwise it is split on spaces, and options, URLs, words
+    without a path and an option's value are dropped. A wildcard path needs a match.
+    "sources" entries are data, code, method, analysis; an http(s) one is ignored. A
+    rooted, drive or UNC path or one that resolves outside the project is a WARN and is
+    never touched on disk. Source files are only checked for existence, never opened.
+  - Limits: the scan is line-based, numbers inside \\iffalse still count, numbers in
+    macros the user defines are not expanded, and numbers in figures are not read.
 """
 import argparse
 import bisect
+import collections
 import csv
+import fnmatch
 import hashlib
 import itertools
 import json
@@ -160,6 +217,91 @@ FIG_DEFAULT = "figures/manifest.md"
 FIG_MAX_ENTRIES = 200
 FIG_MAX_FILE = 64 * 1024 * 1024
 FIG_MAX_TOTAL = 256 * 1024 * 1024
+NUM_TAG = re.compile(r"\[\s*results\s*:\s*([^\]]*)\]", re.I)
+_ARG = r"\{((?:[^{}]|\{[^{}]*\})*)\}"  # one {..} argument, which may hold {..} one level deep
+NUM_SIUNITX = re.compile(r"\\(?:SI|qty)\s*(?:\[[^\]]*\])?\s*" + _ARG + r"\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
+NUM_NUM = re.compile(r"\\num\s*(?:\[[^\]]*\])?\s*" + _ARG)
+# Separators, and math symbols that take no argument: TeX ends their name at a digit (\approx81.4).
+NUM_SEP = re.compile(
+    r"\\%|\\\\|\\[,;!]|~|\\(?:pm|mp|times|cdot|div|approx|sim|simeq|cong|equiv|propto|le|leq|leqslant|ge|geq|geqslant"
+    r"|ll|gg|lesssim|gtrsim|ne|neq|to|rightarrow|leftarrow|Rightarrow|mapsto|uparrow|downarrow)(?![A-Za-z])")
+NUM_MINUS = re.compile("(?<![0-9A-Za-z])(?:\\$-\\$|\\$\\\\text\\{-\\}\\$|\u2212|\u2013|--)(?=\\d)")
+# A dash after a percent sign joins the two ends of a range (81.4\%--82.3\%). A single "-" after
+# a "$" opens math (5\%$-3$) and stays a minus sign.
+NUM_RANGE = re.compile("(\\d(?:\\s|~|\\$|\\\\[,;!]|[{}])*\\\\?%)(?:[${}]*(?:--+|\u2013|\u2014)|[{}]*-+)(?=\\$?\\.?\\d)")
+# The last group but one is a power of ten standing alone; the last is an e-notation exponent (3.2e-5).
+NUM_TOKEN = re.compile("(-)?(?:\x00(-?\\d+)|(?:(\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(\\.\\d+)?|(\\.\\d+))"
+                       "(?:[eE]([+\\-\u2212]?\\d{1,4})(?![A-Za-z0-9_]))?)")
+# Powers of ten. Each one whose exponent can be read becomes a single private-use character
+# first; it is then joined to the number it multiplies, or read alone, or reported as unread.
+_N = r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?|\.\d+"
+_GAP = (r"(?:\s|~|\$|[{}()\[\]]|\\[,;:!> ]|\^\*|[\^_]\s*\{\s*(?:\\pm(?![A-Za-z])|\*|\\dagger)[^{}]*\}"
+        r"|\\(?:q?quad|ensuremath|mathrm|mathbf|boldsymbol|bm|text|textbf|left|right|[Bb]igg?[lr]?)(?![A-Za-z]))*")
+_SIGN = ("((?:\\$\\s*)?(?:\\\\(?:text|mathrm)\\s*\\{\\s*[-+]\\s*\\}|\\{\\s*[-+\u2212]\\s*\\}|[-+\u2212\u2013])"
+         "(?:\\s*\\$)?)")
+_SP = r"(?:\s|\\[,;!])*"
+_TEN = (r"10\s*\}?\s*\$?\s*(?:\^\s*(?:\{" + _SP + _SIGN + "?" + _SP + r"(\d{1,4})" + _SP + r"\}|" + _SIGN +
+        r"(\d{1,4})|(\d)(?!\d))|\\textsuperscript\s*\{\s*" + _SIGN + r"?\s*(\d{1,4})\s*\})")
+_NOT_IN_NUMBER = r"(?<![\d.])(?<!\d,)"
+NUM_TEN = re.compile(_NOT_IN_NUMBER + r"(?:\{\s*)?" + _TEN)
+POWER_ZERO = 0xF0000 + 10000  # the character for 10^0; exponents run from -9999 to 9999
+_P = "[\U000f0000-\U000f4e1f]"
+NUM_PRODUCT = re.compile(
+    _NOT_IN_NUMBER + r"(?<![\^_])(?<![\^_]\{)(" + _N + r")(?:"
+    # a second number with the same exponent: a \pm b, a range, or a deviation in parentheses
+    "(" + _GAP + "(?:\\\\pm(?![A-Za-z])|\u00b1|--|\u2013)" + _GAP + r"|-(?=[\d.]))(" + _N + r")"
+    r"|(?:\s|~|\$|\\[,;!])*(?:_\s*\{)?(?:\s|\\left(?![A-Za-z]))*\((" + _N + r")(?:\\right(?![A-Za-z]))?\)\s*\}?"
+    r")?" + _GAP +
+    # "x" and "*" count only in front of a power of ten, as typed in a results cell (3.2 x 10^-5)
+    "(?:\\\\times(?![A-Za-z])|\\\\cdot(?![A-Za-z])|[\u00d7\u00b7\u22c5]|[x*](?=\\s*" + _P + "))" + _GAP +
+    "(" + _P + ")")
+NUM_ALONE = re.compile(_P)
+# A power of ten that is left has an exponent that was not read, unless its superscript is only a
+# mark or a word (10^{*}, 10^\text{th}, a footnote list 10^{1,2}).
+NUM_POWER_LEFT = re.compile(
+    _NOT_IN_NUMBER + r"10\s*\}?\s*\$?\s*(?:\^\s*|\\textsuperscript\s*)"
+    r"((?:\\[A-Za-z]+\s*)*(?:\{(?:[^{}]|\{[^{}]*\})*\}?|\\[A-Za-z]+|\S))")
+# A multiplication sign right before a power of ten: what it multiplies was not joined to it.
+# "x" and "*" (and, before a number that has an exponent, "\pm") count only after a number.
+_GLUE = (r"(?:\s|~|\$|[{}()\[\]^_]|\\[,;:!> ]|\\(?:text|textrm|mathrm|mathbf|mathbin|boldsymbol|bm|textbf"
+         r"|ensuremath|left|right|[Bb]igg?[lr]?|q?quad)(?![A-Za-z]))*")
+_SIGNS = r"(?:\\(?:times|cdot|cdotp|ast|star|otimes|odot|bullet)|[\u00d7\u00b7\u22c5\u2217\u2715\u2a2f])"
+NUM_TIMES = re.compile(r"(?:" + _SIGNS + r"|(?:\d|\\%)" + _GLUE + r"[xX*])" + _GLUE + "$")
+NUM_TIMES_OR_PM = re.compile(r"(?:" + _SIGNS + r"|(?:\d|\\%)" + _GLUE + r"(?:[xX*\u00b1]|\\pm|\\mp))" + _GLUE + "$")
+# A number right before a power of ten, with at most spacing or an unknown command between.
+NUM_BESIDE = re.compile(
+    r"(?:\d|\\%)(?:\s|~|\$|\\[,;:!> ]|\\(?!(?:approx|sim|simeq|le|leq|ge|geq|ll|gg|to|in|rightarrow|uparrow"
+    r"|downarrow)(?![A-Za-z]))[A-Za-z]+)+$")
+# What ends the term a power of ten belongs to: a table cell or row, a relation, punctuation
+# outside brackets, or a word. A number in the same term as an unread power is in doubt.
+NUM_APART = re.compile(r"&|\\\\|=|<|>|;|\.\s|,\s(?![^()\[\]]*[\])])|(?<![\\A-Za-z])[A-Za-z]{2,}")
+NUM_OPENED = re.compile(r"(?:\s|~|\$|[{}]|\\[,;:!> ]|\\(?:left|[Bb]igg?l?|mathrm|mathbf|boldsymbol|bm|text|textbf"
+                        r"|ensuremath)(?![A-Za-z]))+$")
+# e-notation and signs wrapped in a font command: 3.2\mathrm{e-5}, 3.2\text{e}{-5}, 10^{\text{-5}}
+_FONT = r"\\(?:text|textrm|mathrm|mbox)\s*"
+NUM_ROMAN_E = re.compile(r"(\d)(?:\s|~|\\[,;!])*" + _FONT + "\\{\\s*[eE]\\s*(?:\\}\\s*\\{?)?\\s*([-+\u2212]?)\\s*"
+                         r"(\d{1,4})(?:\s*\})?")
+NUM_SPACED_E = re.compile("(\\d)(?:\\s|~|\\\\[,;!])+[eE](?=[-+\u2212]\\d)")
+NUM_WRAPPED = re.compile("(?<![\\d.])(10\\s*\\}?\\s*\\$?\\s*\\^\\s*\\{\\s*)" + _FONT + "\\{\\s*([-+\u2212]?\\s*\\d*)\\s*\\}")
+NUM_SUPER = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b"
+NUM_UNICODE_POWER = re.compile("(?<![\\d.])10([\u207a\u207b]?[" + NUM_SUPER[:10] + "]+)")
+NUM_FRAC = re.compile(r"\\(?:[tdcs]?frac|nicefrac)\s*(?:\[[^\]]*\])?\s*\{(?:\s|\{|\\[A-Za-z]+)*$")
+NUM_SHOWN = 20  # numbers of a line quoted in a mismatch WARN
+NUM_VERSION = re.compile(r"\d+(?:\.\d+){2,}")
+NUM_LENGTHS = ("\\linewidth", "\\textwidth", "\\columnwidth", "\\textheight", "\\baselineskip")
+NUM_CMD = re.compile(r"\\(?:([A-Za-z]+)(\*?)|(.))")
+NUM_SKIP_ALL = frozenset((
+    "label", "includegraphics", "input", "include", "usepackage", "documentclass", "begin", "end", "url",
+    "hspace", "vspace", "setlength", "addtolength", "setcounter", "addtocounter", "resizebox", "scalebox",
+    "rule", "cline", "cmidrule", "rowcolors", "definecolor"))
+# the first argument is not printed: a link, a column count or a colour
+NUM_SKIP_FIRST = frozenset(("href", "multicolumn", "multirow", "cellcolor", "rowcolor", "columncolor", "color",
+                            "colorbox", "textcolor"))
+NUM_VERBATIM = re.compile(r"\\begin\s*\{(verbatim\*?|Verbatim\*?|lstlisting|minted|comment)\}")
+NUM_BEGIN_DOC = re.compile(r"\\begin\s*\{document\}")
+NUM_END_DOC = re.compile(r"\\end\s*\{document\}")
+NUM_SOURCE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*|__|\*|_)?Source\s*(?:\*\*|__|\*|_)?\s*:")
+NUM_MAX_LISTED = 200
 
 
 class ConfigError(Exception):
@@ -190,6 +332,15 @@ def find_root(start):
     return None
 
 
+def network_path(name):
+    """True for a path to a network share or device, such as //host/share or \\\\?\\UNC\\host.
+
+    Checked before any filesystem call: on Windows only asking whether such a path exists contacts
+    the host and may send it the user's login. The same on every OS."""
+    p = name.strip().replace("\\", "/")
+    return p.startswith("//") or PureWindowsPath("C:/", p).drive.startswith("\\\\")
+
+
 def load_config(root):
     try:
         cfg = json.loads((root / CONFIG_NAME).read_text(encoding="utf-8"))
@@ -211,6 +362,14 @@ def load_config(root):
     if not isinstance(sources, dict) or not all(
             isinstance(v, list) and all(isinstance(x, str) for x in v) for v in sources.values()):
         raise ConfigError(f'{CONFIG_NAME}: "sources" must be an object of string lists')
+    tex = cfg.get("tex") or []
+    tex = [tex] if isinstance(tex, str) else list(tex)
+    named = {"docs": cfg.get("docs", []), "bibs": cfg.get("bibs", []), "tex": tex, "results": [results],
+             **{f"sources.{k}": v for k, v in sources.items()}}
+    for k, paths in named.items():
+        for p in paths:
+            if network_path(p):
+                raise ConfigError(f'{CONFIG_NAME}: "{k}" names a network path, which is never opened: {safe(p)}')
     open_items = cfg.get("open_items")
     if open_items is None:
         open_items = OI_DEFAULT
@@ -230,9 +389,14 @@ def load_config(root):
         codebook = ""
     elif not isinstance(codebook, str):
         raise ConfigError(f'{CONFIG_NAME}: "codebook" must be a string')
+    numbers = cfg.get("numbers")
+    if numbers is None or numbers is False:
+        numbers = False
+    elif numbers is not True:
+        raise ConfigError(f'{CONFIG_NAME}: "numbers" must be true or false')
     docs = cfg.get("docs", ["plan.md", "verification.md"])
-    tex = cfg.get("tex") or []
     return {
+        "numbers": numbers,
         "codebook": codebook,
         "open_items": open_items,
         "figures_manifest": figures_manifest,
@@ -243,7 +407,7 @@ def load_config(root):
         "verified_claim_docs": cfg.get("verified_claim_docs", docs[:1]),
         "exempt_prefixes": tuple(cfg.get("claim_line_exempt_prefixes", ["**Legend", "**How this", "| Item"])),
         "non_citation_urls": set(cfg.get("non_citation_urls", [])),
-        "tex": [tex] if isinstance(tex, str) else list(tex),
+        "tex": tex,
         "strict": cfg.get("strict") is True,
     }
 
@@ -313,8 +477,380 @@ def comment_locs(texts):
     return {k for t in texts for c in CITE.finditer(t) for k, loc in cite_keys(c.group(1)) if loc}
 
 
-def scan_tex(root, path, entries, state):
-    """Scan one tex file (and what it \\inputs); results go into state."""
+_UNIT = r"(?:\s|~|\\[,;!]|\\?%)*"
+_V = _UNIT + r"(?:\d[\d.,]*|\.\d+)" + _UNIT
+_B = r"\{\s*(?:\+|\$\+\$)\s*" + _V + r"\}"
+_C = "\\{\\s*(?:-|\u2212|\\$-\\$|\\\\(?:text|mathrm)\\s*\\{-\\}|\\{-\\})\\s*" + _V + "\\}"
+NUM_ASYM = re.compile(r"\^\s*" + _B + r"\s*_\s*" + _C + "|_\\s*" + _C + r"\s*\^\s*" + _B)
+# A superscript that holds a deviation (81.4^{\pm0.3}) is read like 81.4\pm0.3.
+NUM_DEV = re.compile("\\^\\s*\\{\\s*(?:\\$\\s*)?(?:\\\\(?:scriptstyle|scriptscriptstyle)\\s*)?(?:\\\\pm(?![A-Za-z])|\u00b1)"
+                     "((?:[^{}]|\\{[^{}]*\\})*)\\}")
+NUM_MARK = re.compile(r"\^\s*(?:\{[^{}\d]*\}|\*|\\[A-Za-z]+)|_\s*\{(?=[^{}]*[^{}\d\s])[^{}]*\}")
+
+
+def exponent(sign, digits):
+    """A sign as written in tex and the digits of an exponent, as an int."""
+    negative = any(c in (sign or "") for c in "-\u2212\u2013")
+    return -int(digits) if negative else int(digits)
+
+
+def power_of(groups):
+    """The exponent from the groups of _TEN (three ways to write it, one of which matched)."""
+    s1, d1, s2, d2, d3, s4, d4 = groups
+    if d1 is not None:
+        return exponent(s1, d1)
+    if d2 is not None:
+        return exponent(s2, d2)
+    return int(d3) if d3 is not None else exponent(s4, d4)
+
+
+def is_exponent(superscript):
+    """Whether what stands above a 10 is an exponent: a number, a sign or a single letter."""
+    bare = re.sub(r"\\[A-Za-z]+|[{}$\s]", "", superscript)
+    return "," not in bare and re.search("[-+\u2212\\d]|^[A-Za-z]$", bare) is not None
+
+
+def merged_marks(text, spans):
+    """text with "\x01" before and "\x02" after each span; spans that overlap become one."""
+    out, done = [], 0
+    for start, end in sorted(spans):
+        if out and start <= done:
+            if end > done:
+                out[-2:] = [out[-2] + text[done:end], "\x02"]
+                done = end
+            continue
+        out += [text[done:start], "\x01", text[start:end], "\x02"]
+        done = end
+    return "".join(out) + text[done:]
+
+
+def product_text(m, both):
+    """(3.2 \\pm 0.1) \\times 10^{-5} as "3.2e-5 0.1e-5": each number carries the exponent.
+
+    The text is left as it is, so the power counts as unread, when the product is not read in
+    full: something multiplies its first number, or a closing bracket holds more than it
+    captured. both: the lower end of a range is also given without the exponent, since
+    100--3\\times10^4 may mean either."""
+    before = m.string[:m.start()]
+    held = m.string[m.start():m.start(5)]
+    brackets = sum(held.count(c) for c in ")]") - sum(held.count(c) for c in "([")
+    opening = before[-300:]
+    for _ in range(brackets):
+        opening = NUM_OPENED.sub("", opening)
+        if not opening.endswith(("(", "[")):
+            return m.group(0)
+        opening = opening[:-1]
+    if NUM_TIMES_OR_PM.search((opening if brackets > 0 else before)[-300:]):
+        return m.group(0)
+    k = ord(m.group(5)) - POWER_ZERO
+    out = f"{m.group(1)}e{k:+d}"
+    join = m.group(2) or ""
+    if m.group(3):
+        if both and brackets <= 0 and re.search("-|\u2013", join) and "pm" not in join:
+            out += f" {m.group(1)}"
+        out += f" {m.group(3)}e{k:+d}"
+    elif m.group(4):
+        # (1) in 3.2(1) counts units of the last digit, so it takes no exponent
+        out += f" {m.group(4)}e{k:+d}" if "." in m.group(4) else f" {m.group(4)}"
+    nxt = m.string[m.end():m.end() + 1]
+    return out + (" " if nxt.isalnum() else "")
+
+
+def siunitx_text(m):
+    """The number argument of \\num, \\SI or \\qty, with its exponent put on each of its numbers."""
+    arg = m.group(1).replace("+-", "\\pm ").replace("{,}", ",")
+    arg = re.sub("(^\\s*|[\\d.)]\\s*)[eEdD]\\s*(?=[+\\-\u2212]?\\s*\\d)", r"\1e", arg)
+    unit = m.group(2) if m.re.groups > 1 else ""
+    unit = f" \\times {unit} " if NUM_POWER_LEFT.search(unit) else ""  # \SI{3.2}{10^5\metre} is 3.2\times10^5
+    e = re.fullmatch("(.*?)e\\s*([+\\-\u2212]?)\\s*(\\d{1,4})\\s*", arg, re.S)
+    if not e:
+        return f" {arg} {unit}"
+    k = exponent(e.group(2), e.group(3))
+    mantissa = e.group(1)
+    if not re.search(r"\d", mantissa):
+        return f" {mantissa.strip()}1e{k:+d} {unit}"  # \num{e-5} prints 10^{-5}
+    # (1) in 3.2(1) counts units of the last digit, so it takes no exponent
+    return " " + re.sub(r"(\(\d+\))|(" + _N + ")", lambda n: n.group(1) or f"{n.group(2)}e{k:+d}", mantissa) + f" {unit}"
+
+
+def is_fraction(before, gap, words):
+    """Whether two neighbouring numbers are a fraction: before is the text up to the first one,
+    gap the text between them. words: "21 of 50" and "21 out of the 50" count too."""
+    gap = re.sub(r"\\[A-Za-z]+(?=\s*\{)|[\x01\x02]|\\[,;:!> ]", " ", gap)
+    if NUM_FRAC.search(before) and re.fullmatch(r"\s*\}[\s}]*\{[\s{]*", gap):
+        return True
+    between = " ".join(re.sub(r"[{}]", " ", gap).split())
+    return re.fullmatch(r"\\?/|(?:out )?of(?: the)?" if words else r"\\?/", between) is not None
+
+
+def read_numbers(text, both=False, fractions=None, words=False):
+    """(the numbers in a piece of tex or a results cell, whether a power of ten was not read,
+    the numbers that no unread power can belong to).
+
+    The numbers are normalised strings in order, a power of ten that stands alone as "10^-5".
+    The same steps are used for tex and for value cells, so numbers compare as text and are
+    never rounded: 81.4 and 81.40 differ, 4,096 and 4096 are the same. Scientific notation
+    becomes "3.2e-5" (see same_number). both: see product_text. A list given as fractions
+    gets the (a, b) of each fraction a/b; words: see is_fraction."""
+    t = NUM_UNICODE_POWER.sub(
+        lambda m: "10^{" + m.group(1).translate(str.maketrans(NUM_SUPER, "0123456789+-")) + "}", text)
+    t = NUM_ALONE.sub(" ", t)
+    t = re.sub("[\x00-\x02]", " ", t)  # used as marks below
+    t = NUM_ROMAN_E.sub(r"\1e\2\3", t)
+    t = NUM_SPACED_E.sub(r"\1e", t)
+    t = NUM_WRAPPED.sub(r"\1\2", t)
+    t = NUM_SIUNITX.sub(siunitx_text, t)
+    t = NUM_NUM.sub(siunitx_text, t)
+    t = t.replace("{,}", ",")
+    t = re.sub(r"(?<=\d)\\,(?=\d)", "", t)
+    t = NUM_ASYM.sub(" ", t)  # 81.4^{+0.3}_{-0.2}: the main value stays, both bounds go
+    t = NUM_DEV.sub(r" \\pm \1 ", t)
+    t = NUM_TEN.sub(lambda m: chr(POWER_ZERO + power_of(m.groups())), t)
+    t = NUM_PRODUCT.sub(lambda m: product_text(m, both), t)
+    doubt = []  # the spans of the terms that hold a power of ten that was not read
+
+    def multiplied(at):
+        before = t[max(0, at - 300):at]
+        return bool(NUM_TIMES.search(before) or NUM_BESIDE.search(before))
+
+    def term_start(at):
+        return max((a.end() for a in NUM_APART.finditer(t, 0, at)), default=0)
+
+    lone = []  # for each power of ten not joined to a number: whether something multiplies it
+    for m in NUM_ALONE.finditer(t):
+        lone.append(multiplied(m.start()))
+        if lone[-1]:
+            doubt.append((term_start(m.start()), m.end()))
+    for m in NUM_POWER_LEFT.finditer(t):
+        if is_exponent(m.group(1)):
+            doubt.append((term_start(m.start()) if multiplied(m.start()) else m.start(), m.end()))
+    unread = bool(doubt)
+    flags = iter(lone)
+    t = NUM_ALONE.sub(lambda m: " " if next(flags) else f"\x00{ord(m.group(0)) - POWER_ZERO} ", merged_marks(t, doubt))
+    t = NUM_RANGE.sub(r"\1 ", t)
+    t = NUM_SEP.sub(" ", t)
+    t = NUM_MINUS.sub("-", t)
+    t = t.replace("$", " ")
+    t = NUM_MARK.sub(" ", t)
+    blocked = [m.span() for m in NUM_VERSION.finditer(t)]
+    doubted = [m.span() for m in re.finditer("\x01[^\x02]*\x02", t)]
+    out, sure = [], []
+    last = None  # where the number kept last starts and ends
+
+    def keep(token, at, end):
+        nonlocal last
+        if fractions is not None and last and is_fraction(t[max(0, last[0] - 60):last[0]], t[last[1]:at], words):
+            fractions.append((out[-1], token))
+        last = (at, end)
+        out.append(token)
+        if not any(a <= at < b for a, b in doubted):
+            sure.append(token)
+
+    for m in NUM_TOKEN.finditer(t):
+        s, e = m.span()
+        if any(a < e and s < b for a, b in blocked):
+            continue
+        if m.group(1) and s and (t[s - 1].isalnum() or t[s - 1] in "-_."):
+            s += 1  # a hyphen inside a word or range, not a minus sign
+        sign = "-" if m.group(1) and s == m.start() else ""
+        if m.group(2) is not None:
+            keep(f"{sign}10^{int(m.group(2))}", s, e)
+            continue
+        prev = t[s - 1] if s else ""
+        nxt = t[e] if e < len(t) else ""
+        if (prev.isalpha() or (prev and prev in "_^") or t[:s].endswith(("_{", "^{"))
+                or (prev == "-" and s >= 2 and (t[s - 2].isalpha() or t[s - 2] == "_"))  # GPT-4
+                or nxt.isalpha() or (nxt and nxt in "_^") or any(t.startswith(x, e) for x in NUM_LENGTHS)):
+            continue
+        digits = m.group(3).replace(",", "") + (m.group(4) or "") if m.group(3) else m.group(5)
+        if m.group(6):
+            digits += f"e{exponent(m.group(6), m.group(6).lstrip('+-' + chr(0x2212)))}"
+        keep(sign + digits, s, e)
+    return out, unread, sure
+
+
+def number_tokens(text, powers=False):
+    """The numbers of read_numbers; without powers, those that are a power of ten alone are left out."""
+    return [x for x in read_numbers(text)[0] if powers or not x.lstrip("-").startswith("10^")]
+
+
+def value_tokens(cell):
+    """The numbers of a results value cell."""
+    return read_numbers(cell)[0]
+
+
+def line_tokens(text, fractions=None):
+    """(the numbers of a tex line to list, those a tag may match, whether a power of ten was not read,
+    those no unread power can belong to)."""
+    pool, unread, sure = read_numbers(text, both=True, fractions=fractions, words=True)
+    return number_tokens(text), pool, unread, sure
+
+
+def number_parts(token):
+    """(negative, significant digits, exponent of the first one, how the digits are exact).
+
+    "exact": as written (3.2, 3.20e-5). "integer": 300000 does not say how many of its zeros
+    count. "power": 10^5 states no digits."""
+    negative = token.startswith("-")
+    body = token[1:] if negative else token
+    if body.startswith("10^"):
+        return negative, "1", int(body[3:]), "power"
+    mantissa, _, power = body.partition("e")
+    whole, dot, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    first = len(whole) - 1 - (len(whole + fraction) - len(digits)) + int(power or 0)
+    kind = "exact" if dot or power else "integer"
+    return (negative, digits, first, kind) if digits else (negative, "0", 0, kind)
+
+
+def same_number(a, b):
+    """Whether two tokens are the same number.
+
+    Plain numbers compare as text (81.4 and 81.40 differ). When one is in scientific notation,
+    sign, value and written digits must agree: 3.2e-5, 0.32e-4 and 0.000032 are the same,
+    3.20e-5 is not."""
+    if a == b:
+        return True
+    if not any("e" in x or "^" in x for x in (a, b)):
+        return False
+    (na, da, ea, ka), (nb, db, eb, kb) = number_parts(a), number_parts(b)
+    if (na, ea) != (nb, eb) or da.rstrip("0") != db.rstrip("0"):
+        return False
+    if "power" in (ka, kb) or da == db:
+        return True
+    # an integer may hold as many zeros as it shows: 3.20e5 is 320000, 1.50e1 is not 15
+    return (ka == "integer" and len(db) <= len(da)) or (kb == "integer" and len(da) <= len(db))
+
+
+def has_number(token, pool):
+    return token in pool or any(same_number(token, x) for x in pool)
+
+
+def holds_value(cell, tokens, numbers, fractions):
+    """Whether a line's numbers hold a results value: each of its numbers as often as the value
+    does, in any order, and each of its fractions a/b as a then b."""
+    needed = []
+    read_numbers(cell, fractions=needed)
+    return (all(sum(same_number(x, y) for y in numbers) >= n for x, n in collections.Counter(tokens).items())
+            and all(any(same_number(a, c) and same_number(b, d) for c, d in fractions) for a, b in needed))
+
+
+def tex_close(line, j):
+    """The index after the [..] or {..} group that starts at line[j]; the line's end if it is not closed."""
+    open_c = line[j]
+    close_c = "}" if open_c == "{" else "]"
+    depth, k = 0, j
+    while k < len(line):
+        ch = line[k]
+        if ch == "\\":
+            k += 2
+            continue
+        if ch == open_c:
+            depth += 1
+        elif ch == close_c:
+            depth -= 1
+            if depth == 0:
+                return k + 1
+        k += 1
+    return len(line)
+
+
+def tex_skip_args(line, j, first_only=False, trim=False):
+    """The index after the [..] and {..} groups (and a (..) trim group when trim) directly after j."""
+    while j < len(line):
+        ch = line[j]
+        if ch == "(" and trim:
+            close = line.find(")", j)
+            j = len(line) if close < 0 else close + 1
+        elif ch == "[":
+            j = tex_close(line, j)
+        elif ch == "{":
+            j = tex_close(line, j)
+            if first_only:
+                break
+        else:
+            break
+    return j
+
+
+def strip_skipped(line):
+    """A tex code line without the commands' arguments that never hold a paper number."""
+    out, i = [], 0
+    while True:
+        m = NUM_CMD.search(line, i)
+        if not m:
+            out.append(line[i:])
+            return "".join(out)
+        out.append(line[i:m.start()])
+        name, j = m.group(1), m.end()
+        if name is None:
+            if m.group(3) == "\\" and line.startswith("[", j):  # \\[2pt]
+                j = tex_close(line, j)
+                out.append(" ")
+            else:
+                out.append(m.group(0))
+        elif name in NUM_SKIP_FIRST:
+            j = tex_skip_args(line, j, first_only=True)
+            out.append(" ")
+        elif name in NUM_SKIP_ALL or "cite" in name.lower() or "ref" in name.lower():
+            j = tex_skip_args(line, j, trim=name == "cmidrule")
+            out.append(" ")
+        else:
+            out.append(m.group(0))
+        i = j
+
+
+def strip_verbatim(line, env):
+    """(line without verbatim text, the environment still open at its end or None)."""
+    out = []
+    while True:
+        if env:
+            m = re.search(r"\\end\s*\{" + re.escape(env) + r"\}", line)
+            if not m:
+                return " ".join(out), env
+            line, env = line[m.end():], None
+        m = NUM_VERBATIM.search(line)
+        if not m:
+            out.append(line)
+            return " ".join(out), None
+        out.append(line[:m.start()])
+        line, env = line[m.end():], m.group(1)
+
+
+def collect_numbers(rel, raw, code, comments, in_pre, state):
+    """Put the numbers of each code line, and the results tags with the line each covers, into state."""
+    env = None
+    readable = set()  # the lines whose numbers are read
+    for n, c in enumerate(code, 1):
+        text, env = strip_verbatim(c, env)
+        if in_pre(n) or not text.strip():
+            continue
+        readable.add(n)
+        fractions = []
+        toks, pool, unread, sure = line_tokens(strip_skipped(text), fractions)
+        if pool or unread:
+            state["num_lines"].append({"file": rel, "line": n, "tokens": toks, "pool": pool, "unread": unread,
+                                       "sure": sure, "fractions": fractions})
+    for n, com in sorted(comments.items()):
+        for tm in NUM_TAG.finditer(com):
+            if code[n - 1].strip():
+                covers = n
+            else:  # a comment-only line covers the line after its comment block
+                k = n
+                while k < len(raw) and raw[k].lstrip().startswith("%"):
+                    k += 1
+                covers = k + 1 if k < len(raw) and code[k].strip() else None
+            if covers is not None and covers not in readable:
+                continue  # the line is in the preamble or a verbatim block: its numbers are not read
+            for tag in (i.strip() for i in tm.group(1).split(",")):
+                if tag:
+                    state["num_tags"].append({"file": rel, "line": n, "id": tag, "covers": covers})
+
+
+def scan_tex(root, path, entries, state, in_preamble=False):
+    """Scan one tex file (and what it \\inputs); results go into state.
+
+    in_preamble: the file is \\input from a preamble line, so its numbers are not read."""
     real = path.resolve()
     if real in state["seen"]:
         return
@@ -345,6 +881,20 @@ def scan_tex(root, path, entries, state):
                         ids.append(oid)
                 if ids or kind in ("method", "results"):
                     state["markers"].append({"file": rel, "line": n, "kind": kind, "ids": ids})
+    begin_line = end_line = None
+    if state.get("numbers_on"):
+        for n, c in enumerate(code, 1):
+            if begin_line is None and NUM_BEGIN_DOC.search(c):
+                begin_line = n
+            elif begin_line is not None and NUM_END_DOC.search(c):
+                end_line = n
+                break
+
+    def in_pre(n):  # a file with \\begin{document} has a preamble; one without is all body
+        return begin_line is not None and (n <= begin_line or (end_line is not None and n >= end_line))
+
+    if state.get("numbers_on") and not in_preamble:
+        collect_numbers(rel, raw, code, comments, in_pre, state)
     text = "\n".join(code)
     starts = [0]
     for c in code[:-1]:
@@ -364,7 +914,8 @@ def scan_tex(root, path, entries, state):
             continue
         name = m.group(1).strip()
         name = name if os.path.splitext(name)[1] else name + ".tex"
-        target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
+        network = network_path(name)
+        target = None if network else next((p for p in (root / name, path.parent / name) if p.is_file()), None)
         found = name.replace("\\", "/")  # a target that is missing still counts, by its written name
         if target:
             try:
@@ -374,7 +925,9 @@ def scan_tex(root, path, entries, state):
         state["figures"].append({"file": rel, "line": line_of(m.start()), "kind": "input",
                                  "target": m.group(1).strip(), "found": found})
         if target:
-            scan_tex(root, target, entries, state)
+            scan_tex(root, target, entries, state, in_preamble or in_pre(line_of(m.start())))
+        elif network:
+            state["warns"].append(f"{rel}:{line_of(m.start())}: \\input of a network path refused: {safe(m.group(1).strip())}")
         else:
             state["warns"].append(f"{rel}:{line_of(m.start())}: \\input target not found: {m.group(1).strip()}")
 
@@ -848,6 +1401,92 @@ def read_manifest(root, rel):
     return "ok", entries, warns
 
 
+def results_text(path):
+    """The text of a results file without its BOM, or None when it is too big, unreadable or not UTF-8."""
+    try:
+        if path.stat().st_size > FIG_MAX_FILE:
+            return None
+        text = read_utf8(path)
+    except OSError:
+        return None
+    if text is not None and text.startswith("\ufeff"):
+        text = text[1:]
+    return text
+
+
+def results_tables(text, is_csv, skip_comments=False, as_written=False):
+    """The tables of a results file that have an id column.
+
+    Each is {"names": lowercased header names, "col": index of id, "line": header line number,
+    "rows": [(line number, cells)]}. A CSV has one table; a Markdown file one per table.
+    skip_comments: lines inside <!-- --> of a Markdown file are not read (they stay numbered).
+    as_written: a live row that starts its line keeps the comments in its cells."""
+    tables = []
+    if is_csv:
+        lines = text.splitlines()
+        try:
+            reader = csv.reader(lines, delimiter=csv_delimiter(lines[0] if lines else ""))
+            data = [(reader.line_num, r) for r in reader]
+        except csv.Error:
+            data = []
+        if data:
+            head = [c.strip().lower() for c in data[0][1]]
+            if "id" in head:
+                tables.append({"names": head, "col": head.index("id"), "line": data[0][0],
+                               "rows": [(n, [c.strip() for c in r]) for n, r in data[1:] if r]})
+        return tables
+    cur = None
+    comment_open = False  # followed also when comments are read
+    after_comment = None  # the number of rows cur had when a comment line was last passed
+    for n, line in enumerate(text.splitlines(), 1):
+        bare = line[line.index("-->") + 3:] if comment_open and "-->" in line else "" if comment_open else line
+        bare = re.sub(r"<!--.*?-->", " ", bare)
+        written = None if comment_open or not line.strip().startswith("|") else line
+        hidden = comment_open or "<!--" in line
+        comment_open = "<!--" in bare or (comment_open and "-->" not in line)
+        if skip_comments:
+            line = bare.split("<!--")[0]
+        if not line.strip().startswith("|"):
+            # a line that is only a comment does not end the table
+            if hidden and not bare.split("<!--")[0].strip() and cur is not None:
+                after_comment = len(cur["rows"])
+                continue
+            cur = None
+            continue
+        cells = cb_cells(line)
+        if cur is None:
+            names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+            if "id" in names:
+                cur = {"names": names, "col": names.index("id"), "line": n, "rows": []}
+                tables.append(cur)
+                after_comment = None
+            continue
+        if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
+            if after_comment is None or len(cur["rows"]) != after_comment + 1:
+                continue
+            # the first row after a comment has a separator under it: it heads a new table
+            n, cells = cur["rows"].pop()
+            names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+            cur = {"names": names, "col": names.index("id"), "line": n, "rows": []} if "id" in names else None
+            if cur:
+                tables.append(cur)
+            after_comment = None
+            continue
+        cur["rows"].append((n, cb_cells(written) if as_written and written else cells))
+    return tables
+
+
+def has_table_line(text):
+    """Whether a Markdown file has a table line outside <!-- -->."""
+    live = re.sub(r"<!--.*?(?:-->|\Z)", "\n", text, flags=re.S)
+    return any(line.strip().startswith("|") for line in live.splitlines())
+
+
+def only_commented_table(text, is_csv):
+    """Whether a Markdown file's only table lines are inside <!-- -->, one of them with an id column."""
+    return bool(not is_csv and results_tables(text, False) and not has_table_line(text))
+
+
 def results_rows(root, rel):
     """(status, rows, warns): the rows of the results file at rel by their id column.
 
@@ -860,43 +1499,17 @@ def results_rows(root, rel):
     if problem:
         return "not a file", {}, []
     try:
-        if not path.is_file() or path.stat().st_size > FIG_MAX_FILE:
+        if not path.is_file():
             return "not a file", {}, []
-        text = read_utf8(path)
     except OSError:
         return "not a file", {}, []
+    text = results_text(path)
     if text is None:
         return "not a file", {}, []
-    if text.startswith("\ufeff"):
-        text = text[1:]
-    tables = []  # (id column, rows of cells) for each table with an id column
-    if path.suffix.lower() == ".csv":
-        lines = text.splitlines()
-        try:
-            data = list(csv.reader(lines, delimiter=csv_delimiter(lines[0] if lines else "")))
-        except csv.Error:
-            data = []
-        if data:
-            head = [c.strip().lower() for c in data[0]]
-            if "id" in head:
-                tables.append((head.index("id"), [[c.strip() for c in r] for r in data[1:] if r]))
-    else:
-        col, cur = None, None
-        for line in text.splitlines():
-            if not line.strip().startswith("|"):
-                col = None
-                continue
-            cells = cb_cells(line)
-            if col is None:
-                names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
-                if "id" in names:
-                    col, cur = names.index("id"), []
-                    tables.append((col, cur))
-                continue
-            if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
-                continue
-            cur.append(cells)
-    if not tables:
+    is_csv = path.suffix.lower() == ".csv"
+    tables = [(t["col"], [cells for _, cells in t["rows"]])
+              for t in results_tables(text, is_csv, skip_comments=True, as_written=True)]
+    if not tables and not only_commented_table(text, is_csv):
         return "no id column", {}, []
     rows, warns, seen = {}, [], set()
     for col, body in tables:
@@ -911,6 +1524,80 @@ def results_rows(root, rel):
                 continue
             rows[rid] = cells
     return "ok", rows, warns
+
+
+def results_values(root, rel):
+    """What the number check reads from the results file at rel.
+
+    Returns {"status", "values", "sources", "warns", "dups"}. Status: unset, outside, not found,
+    folder, not a file, no id column, no rows (the only table is commented out), ok. values maps an id to {"value": cell, "tokens", "line"}
+    for the tables with both id and value columns (the first row of a duplicate id wins);
+    sources lists {"line", "spans"} for each Source line of a Markdown file; dups lists
+    (id, first line, line)."""
+    out = {"status": "ok", "values": {}, "sources": [], "warns": [], "dups": [], "no_value": set()}
+    if not rel:
+        out["status"] = "unset"
+        return out
+    path, problem = fig_inside(root, rel)
+    if problem == "outside":
+        out["status"] = "outside"
+        return out
+    try:
+        if problem:
+            out["status"] = "not a file"
+        elif not path.exists():
+            out["status"] = "not found"
+        elif path.is_dir():
+            out["status"] = "folder"
+        elif not path.is_file():
+            out["status"] = "not a file"
+        else:
+            text = results_text(path)
+            if text is None:
+                out["status"] = "not a file"
+    except OSError:
+        out["status"] = "not a file"
+    if out["status"] != "ok":
+        return out
+    shown = safe(rel)
+    is_csv = path.suffix.lower() == ".csv"
+    tables = results_tables(text, is_csv, skip_comments=True)
+    if not tables:
+        # a table that is only inside <!-- --> (the untouched template) is "no rows yet", not a missing table
+        out["status"] = "no rows" if only_commented_table(text, is_csv) else "no id column"
+        return out
+    for t in tables:
+        if "value" not in t["names"]:
+            for _, cells in t["rows"]:
+                if t["col"] < len(cells) and cells[t["col"]].replace("`", "").strip():
+                    out["no_value"].add(cells[t["col"]].replace("`", "").strip())
+            out["warns"].append(f"numbers: {shown}:{t['line']}: the table has an id column but no value column")
+            continue
+        vcol = t["names"].index("value")
+        for n, cells in t["rows"]:
+            rid = cells[t["col"]].replace("`", "").strip() if t["col"] < len(cells) else ""
+            if not rid:
+                continue
+            if rid in out["values"]:
+                out["dups"].append((rid, out["values"][rid]["line"], n))
+                continue
+            cell = cells[vcol] if vcol < len(cells) else ""
+            out["values"][rid] = {"value": cell, "tokens": value_tokens(cell), "line": n}
+            if not cell.strip():
+                out["warns"].append(f"numbers: {shown}:{n}: row {safe(rid)} has an empty value")
+    if not is_csv:
+        in_comment = False
+        for n, line in enumerate(text.splitlines(), 1):
+            if in_comment:
+                in_comment = "-->" not in line
+                continue
+            line = re.sub(r"<!--.*?-->", " ", line)
+            if "<!--" in line:
+                in_comment = True
+                line = line[:line.index("<!--")]
+            if NUM_SOURCE.match(line):
+                out["sources"].append({"line": n, "spans": re.findall(r"`([^`]+)`", line)})
+    return out
 
 
 def figure_stamp(root, entry, rows, budget):
@@ -1045,6 +1732,281 @@ def figures_report(root, rel, figures, results_rel):
     return warns, lines, data
 
 
+SOURCE_MAX_MATCHES = 1000
+SOURCE_MAX_LISTED = 20000  # folder entries looked at for one wildcard
+SOURCE_OPTION_EXT = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
+SOURCE_EXT = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$")
+
+
+def source_exists(root, path):
+    """True when path names something inside the project; a rooted path is never touched on disk."""
+    if fig_rooted(path):
+        return False
+    try:
+        real = (root / path).resolve()
+        real.relative_to(root.resolve())
+        return real.exists()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def source_paths(root, spans):
+    """The file paths named in the backticked spans of a Source line.
+
+    A span with a space is one path when that file is in the project (data/run 1.csv); otherwise it
+    is read as a command, and its words are checked one by one, leaving out options and words
+    without a "/" or a file extension (python3.11 and 0.001 have none). Any word after an option
+    may be one of its values (--models org/a org/b): the one right after it is left out unless
+    it has a "/", and a later one with a "/" is kept only when it has an extension that starts
+    with a letter (not opt-1.3b), is in the project, or can only be a path (rooted, "./", "../",
+    or ending in "/")."""
+    out = []
+    for span in spans:
+        span = span.strip()
+        whole = span.replace("\\", "/")
+        if " " in span and source_exists(root, whole):
+            out.append(whole)
+            continue
+        words = span.split()
+        options = False
+        for i, tok in enumerate(words):
+            if tok.startswith("-") or "://" in tok:
+                options = options or tok.startswith("-")
+                continue
+            sep = "/" in tok or "\\" in tok
+            if i > 0 and words[i - 1].startswith("-") and not sep:
+                continue  # an option's value
+            if options and sep:
+                path = tok.replace("\\", "/")
+                clear = fig_rooted(path) or path.startswith(("./", "../")) or path.endswith("/")
+                if not (clear or SOURCE_OPTION_EXT.search(tok) or source_exists(root, path)):
+                    continue  # an option's value with a slash, such as a model name
+            if not sep and not SOURCE_EXT.search(tok):
+                continue
+            if i == 0 and len(words) > 1 and not sep and re.match(r"(?:python|py|node|bash|sh|Rscript|julia)", tok):
+                continue  # the command word
+            out.append(tok.replace("\\", "/"))
+    return out
+
+
+def under_sources(path, sources):
+    """Whether a path inside the project lies under some local sources entry."""
+    key = fig_key(fig_path(path))
+    for entries in sources.values():
+        for e in entries:
+            if e.strip().lower().startswith(("http://", "https://")):
+                continue
+            if e.strip().replace("\\", "/") in (".", "./"):
+                return True  # the project root covers every path
+            ek = fig_key(fig_path(e))
+            if ek and (ek == "." or key == ek or key.startswith(ek + "/")):
+                return True
+    return False
+
+
+def source_matches(root, pattern):
+    """(the paths, relative to the root, that a wildcard Source path matches, whether the pattern
+    led out of the project, whether the listing was cut short).
+
+    A folder is resolved before it is listed, so nothing outside the project is ever listed.
+    "**" stands for any number of folders; names starting with "." need a "." in the pattern."""
+    base = root.resolve()
+    out, left, budget = [], False, SOURCE_MAX_LISTED
+
+    def inside(rel):
+        nonlocal left
+        try:
+            (base / rel).resolve().relative_to(base)
+            return True
+        except ValueError:
+            left = True
+            return False
+
+    def entries(rel, part):
+        nonlocal budget
+        if budget <= 0 or not (base / rel).is_dir():
+            return
+        with os.scandir(base / rel) as found:
+            for e in found:
+                budget -= 1
+                if budget < 0:
+                    return
+                if not e.name.startswith(".") or part.startswith("."):
+                    yield e.name
+
+    frontier = [""]
+    for part in pattern.split("/"):
+        nxt, seen = [], set()
+        if part == "**":
+            stack = list(reversed(frontier))
+            while stack and len(nxt) < SOURCE_MAX_MATCHES:
+                rel = stack.pop()
+                if not inside(rel):
+                    continue
+                real = (base / rel).resolve()
+                if real in seen:
+                    continue
+                seen.add(real)
+                nxt.append(rel)
+                stack.extend(posixpath.join(rel, n) for n in entries(rel, part) if (base / rel / n).is_dir())
+        else:
+            wild = any(c in part for c in "*?[")
+            for rel in frontier:
+                if not inside(rel):
+                    continue
+                if wild:
+                    nxt.extend(posixpath.join(rel, n) for n in entries(rel, part) if fnmatch.fnmatch(n, part))
+                elif inside(posixpath.join(rel, part)) and (base / rel / part).exists():
+                    nxt.append(posixpath.join(rel, part))
+        frontier = nxt[:SOURCE_MAX_MATCHES]
+    if pattern.split("/")[-1] == "**":
+        out = [f for f in frontier if f]
+    else:
+        out = [f for f in frontier if inside(f)]
+    return out, left, budget < 0
+
+
+def source_problem(root, path, sources):
+    """The WARN text for one Source path, or None when it is fine.
+
+    A rooted, drive or UNC path is never touched on disk; a path that is not found gets no
+    sources-folder check. A path with * ? or [ that names no file itself is a wildcard: it
+    needs a match, and every match must lie under a sources folder."""
+    shown = safe(path)
+    if fig_rooted(path):
+        return f"Source path {shown} is outside the project"
+    try:
+        if any(c in path for c in "*?[") and not source_exists(root, path):
+            pattern = posixpath.normpath(path)
+            if pattern.split("/")[0] == "..":
+                return f"Source path {shown} is outside the project"
+            matches, left, cut = source_matches(root, pattern)
+            if not matches and left:
+                return f"Source path {shown} is outside the project"
+            if not matches and cut:
+                return f"Source path {shown} could not be checked"
+        else:
+            real = (root / path).resolve()
+            try:
+                real.relative_to(root.resolve())
+            except ValueError:
+                return f"Source path {shown} is outside the project"
+            matches = [path] if real.exists() else []
+    except (OSError, RuntimeError, ValueError):
+        return f"Source path {shown} could not be checked"
+    if not matches:
+        return f"Source path {shown} not found"
+    if all(under_sources(m, sources) for m in matches):
+        return None
+    return f"Source path {shown} is not under a sources folder (data, analysis, code or method)"
+
+
+def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
+    """(warns, INFO text lines, JSON object) for the number check. Never a FAIL."""
+    res = results_values(root, rel)
+    status, values = res["status"], res["values"]
+    shown = safe(rel)
+    total = sum(len(l["tokens"]) for l in num_lines)
+    warns, lines = [], []
+    data = {"results": {"path": rel, "status": status}, "tags": [], "unmatched": [],
+            "untagged_matched": [], "sources": []}
+    if status != "ok":
+        if status == "not found":
+            pass  # the existing "results: ... not found" WARN is the only one
+        elif status == "no rows" and not num_tags:
+            pass  # the untouched template: nothing to check yet, so no WARN
+        else:
+            why = {"unset": 'the "results" key is not set',
+                   "outside": f"{shown} is outside the project",
+                   "folder": f"{shown} is a folder",
+                   "not a file": f"{shown} is not UTF-8 or over 64 MiB",
+                   "no id column": f"{shown} has no table with an id column",
+                   "no rows": f"{shown} has no rows yet (its only table is commented out)"}[status]
+            warns.append(f"numbers: {why}; numbers not checked")
+        for t in num_tags:
+            data["tags"].append({"file": t["file"], "line": t["line"], "id": t["id"], "covers": t["covers"],
+                                 "expected": None, "ok": None})
+        lines.append("INFO  numbers: results file not found; tags not checked; " + f"{total} in the tex"
+                     if status == "not found" else f"INFO  numbers: {total} in the tex; not compared with the results file")
+        return warns, lines, data
+    row_warns = list(res["warns"])
+    for rid, first, n in res["dups"]:
+        if f"figures: {shown}: duplicate row id {safe(rid)} (the first one is used)" not in fig_warns:
+            row_warns.append(f"numbers: {shown}:{n}: duplicate row id {safe(rid)} (first on line {first})")
+    warns.extend(sorted(row_warns, key=lambda w: int(re.search(r":(\d+):", w[len("numbers:"):]).group(1))))
+    on_line = {(l["file"], l["line"]): l for l in num_lines}
+    tagged = {}  # (file, line) -> the value tokens of the rows tagged on it
+    bad = 0
+    for t in num_tags:
+        where = f"numbers: {safe(t['file'])}:{t['line']}:"
+        row = values.get(t["id"])
+        entry = {"file": t["file"], "line": t["line"], "id": t["id"], "covers": t["covers"],
+                 "expected": row["value"] if row else None, "ok": False}
+        data["tags"].append(entry)
+        if t["covers"] is None:
+            warns.append(f"{where} tag {safe(t['id'])} covers no line")
+        elif row is None:
+            if t["id"] not in res["no_value"]:  # a row of a table with no value column has the table's WARN
+                warns.append(f"{where} tag names {safe(t['id'])}, which is not in {shown}")
+        elif not row["value"].strip():
+            pass  # the empty row has its own WARN
+        elif read_numbers(row["value"])[1]:
+            warns.append(f'{where} tag names {safe(t["id"])}, whose value "{safe(row["value"])}" has a power of ten '
+                         "that could not be read; not compared")
+        elif not row["tokens"]:
+            warns.append(f'{where} tag names {safe(t["id"])}, whose value "{safe(row["value"])}" holds no number')
+        else:
+            line = on_line.get((t["file"], t["covers"]), {})
+            toks = line.get("pool", [])
+            tagged.setdefault((t["file"], t["covers"]), set()).update(row["tokens"])
+            sure = line.get("sure", [])
+            if holds_value(row["value"], row["tokens"], sure, line.get("fractions", [])):
+                entry["ok"] = True
+            elif line.get("unread") and any(
+                    "e" in x or "^" in x or (has_number(x, toks) and not has_number(x, sure)) for x in row["tokens"]):
+                # the unread power could be part of the value: it has one too, or its number stands with it
+                warns.append(f"{where} tag {safe(t['id'])} not compared: the line has a power of ten that could "
+                             "not be read")
+            else:
+                shown_toks = ", ".join(safe(x) for x in toks[:NUM_SHOWN]) + (", ..." if len(toks) > NUM_SHOWN else "")
+                warns.append(f"{where} tag {safe(t['id'])} expects {safe(row['value'])}; the line has "
+                             f"{shown_toks or 'no numbers'}")
+        if not entry["ok"]:
+            bad += 1
+    known = {x for v in values.values() for x in v["tokens"]}
+    known_sci = [x for x in known if "e" in x or "^" in x]  # a plain number can only equal these by value
+
+    def in_results(x):
+        return x in known or has_number(x, known if "e" in x or "^" in x else known_sci)
+
+    n_tagged = len(num_tags)
+    n_match = n_none = 0
+    for l in num_lines:
+        tg = tagged.get((l["file"], l["line"]), set())
+        rest = [x for x in l["tokens"] if not has_number(x, tg)]
+        match = [x for x in rest if in_results(x)]
+        none = [x for x in rest if not in_results(x)]
+        n_match += len(match)
+        n_none += len(none)
+        if match:
+            data["untagged_matched"].append({"file": l["file"], "line": l["line"], "tokens": match})
+        if none:
+            data["unmatched"].append({"file": l["file"], "line": l["line"], "tokens": none})
+    lines.append(f"INFO  numbers: {total} in the tex; {n_tagged} tagged ({bad} do not match), {n_match} untagged "
+                 f"match a results value, {n_none} match none" + (":" if n_none else ""))
+    for u in data["unmatched"][:NUM_MAX_LISTED]:
+        lines.append(f"       {safe(u['file'])}:{u['line']}: " + ", ".join(safe(x) for x in u["tokens"]))
+    if len(data["unmatched"]) > NUM_MAX_LISTED:
+        lines.append(f"       ... and {len(data['unmatched']) - NUM_MAX_LISTED} more")
+    for src in res["sources"]:
+        for p in dict.fromkeys(q for q in source_paths(root, src["spans"])):
+            problem = source_problem(root, p, sources)
+            data["sources"].append({"line": src["line"], "path": p, "problem": problem})
+            if problem:
+                warns.append(f"numbers: {shown}:{src['line']}: {problem}")
+    return warns, lines, data
+
+
 def stop(message, code, as_json):
     """Report an error that ends the run before any file is checked."""
     if as_json:
@@ -1082,7 +2044,9 @@ def main(argv):
     if cfg["results"] and not (root / cfg["results"]).exists():
         warns.append(f"results: {cfg['results']} not found")
     for kind, paths in cfg["sources"].items():
-        warns.extend(f"sources.{kind}: {p} not found" for p in paths if not (root / p).exists())
+        warns.extend(f"sources.{kind}: {p} not found" for p in paths
+                     if not (kind == "code" and p.lower().startswith(("http://", "https://")))
+                     and not (root / p).exists())
     if cfg["codebook"]:
         warns.extend(codebook_warns(root, cfg["codebook"], cfg["sources"].get("data", [])))
 
@@ -1134,7 +2098,8 @@ def main(argv):
                 if not ok and not line.startswith(cfg["exempt_prefixes"]):
                     fails.append(f"{where}: ✓ claim with no [@key] or {pointer_name} pointer")
 
-    tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc, "markers": [], "figures": []}
+    tex = {"seen": set(), "files": [], "fails": fails, "warns": warns, "used": used, "no_loc": no_loc, "markers": [], "figures": [],
+           "numbers_on": cfg["numbers"], "num_lines": [], "num_tags": []}
     for rel in cfg["tex"]:
         path = root / rel
         if path.is_file():
@@ -1149,6 +2114,12 @@ def main(argv):
 
     fig_warns, fig_lines, fig_data = figures_report(root, cfg["figures_manifest"], tex["figures"], cfg["results"])
     warns.extend(fig_warns)
+
+    num_lines, num_data = [], None
+    if cfg["numbers"]:
+        num_warns, num_lines, num_data = numbers_report(root, cfg["results"], cfg["sources"], tex["num_lines"],
+                                                        tex["num_tags"], fig_warns)
+        warns.extend(num_warns)
 
     if cfg["strict"]:
         fails.extend(f"{x}: citation has no location (strict)" for x in no_loc)
@@ -1167,6 +2138,7 @@ def main(argv):
             "uncited": unused,
             "open_items": oi_data,
             **({"figures": fig_data} if fig_data is not None else {}),
+            **({"numbers": num_data} if num_data is not None else {}),
         }, ensure_ascii=False, indent=2))
         return 1 if fails else 0
     print(f"bib entries: {len(entries)} ({', '.join(cfg['bibs'])})")
@@ -1178,7 +2150,7 @@ def main(argv):
     for x in no_loc:
         print("      ", x)
     print(f"INFO  {len(unused)} bib entries never cited: {', '.join(unused) or '-'}")
-    for x in oi_lines + fig_lines:
+    for x in oi_lines + fig_lines + num_lines:
         print(x)
     for f in fails:
         print("FAIL ", f)

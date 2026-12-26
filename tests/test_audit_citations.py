@@ -3,12 +3,14 @@
 No network and no Zotero: source text comes from fetch --text-dir. All texts are synthetic.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -111,6 +113,46 @@ class Scanner(Project):
         self.assertIn("outside the project refused", out)
         self.assertNotIn("\tz\t", out)
         self.tmp = base
+
+    def test_network_paths_refused_before_any_filesystem_call(self):
+        for p in ("//host.invalid/share/x", "\\\\host.invalid\\share\\x", "/\\host.invalid/x"):
+            self.make({"main.tex": "\\section{Related Work}\nA \\cite{a}.\n\\input{%s}\n" % p})
+            real = Path.is_file
+
+            def is_file(path, *args, **kwargs):
+                self.assertFalse(str(path).replace("\\", "/").startswith("//"), path)
+                return real(path, *args, **kwargs)
+            out, warns = [], []
+            with unittest.mock.patch.object(Path, "is_file", is_file):
+                ac.tex_lines(self.tmp, self.tmp / "main.tex", set(), out, warns)
+            self.assertEqual(len(warns), 1)
+            self.assertIn("main.tex:3: \\input of a network path refused: ", warns[0])
+            self.make({}, {"tex": [p]})
+            code, text = run(self.tmp, "rows")
+            self.assertEqual(code, 2)
+            self.assertIn('"tex" names a network path, which is never opened', text)
+
+    def test_a_cite_key_that_is_a_network_path_is_never_looked_up(self):
+        cache = self.tmp / "cache"
+        cache.mkdir()
+        real = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            self.assertFalse(str(path).replace("\\", "/").startswith("//"), path)
+            return real(path, *args, **kwargs)
+        keys = ["//host.invalid/share/x", "\\\\host.invalid\\share\\x"]
+        with unittest.mock.patch.object(Path, "resolve", resolve):
+            status = ac.fetch_dir(keys, self.tmp, cache)
+        self.assertEqual(status, {k: {"status": "no text file"} for k in keys})
+
+    def test_cached_text_is_named_from_the_key(self):
+        cache = self.tmp / "cache"
+        cache.mkdir()
+        (cache / ac.key_file("a")).write_text("The gate drops half of all the weights here.", encoding="utf-8")
+        rows = [{"id": "r1", "key": "a", "sentence": "S."}]
+        status = {"a": {"status": "ok", "file": "//host.invalid/share/x", "truncated": False}}
+        res = ac.check_quotes(rows, status, {"r1": "The gate drops half of all the weights here."}, cache)
+        self.assertEqual(res["r1"]["result"], ac.FOUND)
 
     def test_stops(self):
         self.make({"main.tex": "\\section{Intro}\nA \\cite{a}.\n"})
@@ -471,9 +513,305 @@ class EndToEnd(Project):
         self.pipeline({})
         new = {p for p in self.tmp.rglob("*")} - before
         self.assertTrue(new)
-        for p in new:
-            if p.name != "q.json":
-                self.assertEqual(p.relative_to(self.tmp).parts[0], "audits", p)
+        outside = {p.relative_to(self.tmp).as_posix() for p in new
+                   if p.relative_to(self.tmp).parts[0] != "audits"}
+        self.assertEqual(outside - {"q.json"}, {"audits-log.md"})
+
+
+LOG_HEAD = (
+    "# Audit log\n\n"
+    "One line per /audit-citations report, written by the script: counts only. The reports stay in audits/, "
+    "which is not committed. A line shows that an audit ran, not that anyone read the report. Keep this file "
+    "for this log only. Add nothing below the table.\n\n"
+    "| Date | Section | Fingerprint | Rows | Papers | No supporting quote | Not checked | No source text "
+    "| Quote found | Uncovered rows | Uncited sentences | Bib problems | Report |\n"
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+INTEGER = r"\d+"
+LOG_CELLS = [r"\d{4}-\d\d-\d\d", None, r"[0-9a-f]{12}|-", INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER,
+             INTEGER, r"\d+|-", INTEGER, r"audits/\d{4}-\d\d-\d\d(-\d+)?\.md"]
+
+
+def unescape_md(text):
+    """The inverse of the script's md() escaping."""
+    return re.sub(r"\\([\\`*_\[\]()#|!<>])", r"\1", text).replace("&amp;", "&")
+
+
+def plain_words(text):
+    return " ".join(text.split()).casefold()
+
+
+def log_leaks(log_text, section, texts, keys):
+    r"""Two checks that the audit log holds counts only. Returns (shape problems, search hits).
+
+    Shape: the fixed header, then rows of 13 cells that each match their column's pattern.
+    Search: no run of four words of a text (all of a shorter one) and no key is in a data row,
+    as written or with the Markdown escapes undone. The texts are searched as they are: they
+    were never escaped, and a LaTeX "\_" in them must stay."""
+    text = log_text.replace("\r\n", "\n")
+    shape = [] if text.startswith(LOG_HEAD) else ["the header is not the script's"]
+    data = [line for line in text[len(LOG_HEAD):].split("\n") if line]
+    for line in data:
+        cells = ac.split_row(line)
+        if not (line.startswith("| ") and line.endswith(" |") and len(cells) == len(LOG_CELLS)):
+            shape.append("not a row of 13 cells")
+            continue
+        for i, (value, pattern) in enumerate(zip(cells, LOG_CELLS)):
+            if not (unescape_md(value) == section if pattern is None else re.fullmatch(pattern, value)):
+                shape.append(f"column {i + 1}")
+    rows = [plain_words(v) for line in data for v in (line, unescape_md(line))]
+    hits = []
+    for t in texts:
+        words = plain_words(t).split()
+        runs = [" ".join(words[i:i + 4]) for i in range(max(1, len(words) - 3))] if words else []
+        if any(run in row for run in runs for row in rows):
+            hits.append(t)
+    hits += [k for k in keys if any(plain_words(k) in row for row in rows)]
+    return shape, hits
+
+
+class AuditLog(Project):
+    QUOTES = {
+        "r1": "sparse gating halves the routing cost of large models",
+        "r2": "Dense attention remains the default choice in prior systems",
+        "r3": "an invented quote about attention that is nowhere",
+        "r4": "improves recall on every benchmark",
+        "r5": "this sentence is not in the soil chemistry text",
+    }
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
+        self.log = self.tmp / "audits-log.md"
+
+    def prepare(self, *rows_args):
+        (self.tmp / "q.json").write_text(json.dumps(self.QUOTES), encoding="utf-8")
+        for args in (["rows", *rows_args], ["bib"], ["fetch", "--text-dir", "texts"], ["verify", "--in", "q.json"]):
+            code, out = run(self.tmp, *args)
+            self.assertEqual(code, 0, out)
+
+    def report(self):
+        code, out = run(self.tmp, "report", "--date", "2026-01-02")
+        self.assertEqual(code, 0, out)
+        return out
+
+    def config(self, **audit):
+        p = self.tmp / "research.config.json"
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+        cfg["audit"] = {"section": "Related Work", **audit}
+        p.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def data_rows(self):
+        text = self.log.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(LOG_HEAD), text)
+        return text[len(LOG_HEAD):].splitlines()
+
+    def cache(self, name):
+        return json.loads((self.tmp / "audits" / ".cache" / name).read_text(encoding="utf-8"))
+
+    def folder(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return d
+
+    def folder_link(self, link, target):
+        """A folder symlink, or a directory junction on Windows, removed before the temp folder."""
+        link.parent.mkdir(exist_ok=True)
+        target.mkdir(exist_ok=True)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+            self.addCleanup(os.rmdir, link)
+        else:
+            os.symlink(target, link, target_is_directory=True)
+            self.addCleanup(os.unlink, link)
+
+    def files(self, *extra):
+        return {str(p): p.read_bytes() for d in (self.tmp, *extra) for p in d.rglob("*") if p.is_file()}
+
+    def assert_stops(self, *extra):
+        before = self.files(*extra)
+        for args in (["rows"], ["report", "--date", "2026-01-02"]):
+            code, out = run(self.tmp, *args)
+            self.assertEqual(code, 2, out)
+            self.assertIn("STOP", out)
+            self.assertIn('"audit.log" must be a .md file path', out)
+        self.assertEqual(self.files(*extra), before)
+
+    def test_bad_values_stop(self):
+        self.prepare()
+        for value in ("", True, None, 3, "../x.md", "/abs.md", "C:/x.md", "audits/log.md", "Audits/log.md",
+                      "audits\\log.md", "audits./x.md", "audits /x.md", "audits-log.md:x", "dir/", "main.tex",
+                      ".git/x.md", "a\x01.md"):
+            with self.subTest(value=value):
+                self.config(log=value)
+                self.assert_stops()
+
+    def test_folder_link_into_audits_stops(self):
+        self.prepare()
+        self.folder_link(self.tmp / "notes", self.tmp / "audits")
+        self.config(log="notes/log.md")
+        self.assert_stops()
+
+    def test_folder_link_out_of_project_stops(self):
+        self.prepare()
+        outside = self.folder()
+        self.folder_link(self.tmp / "notes", outside)
+        self.config(log="notes/log.md")
+        self.assert_stops(outside)
+
+    def test_md_name_that_links_to_something_else_stops(self):
+        self.prepare()
+        self.folder_link(self.tmp / "x.md", self.tmp / "plain")
+        self.config(log="x.md")
+        self.assert_stops()
+
+    def test_default_name_that_links_to_something_else_stops(self):
+        self.prepare()
+        self.folder_link(self.log, self.tmp / "plain")
+        self.assert_stops()
+
+    def test_file_symlink_to_tex_stops(self):
+        self.prepare()
+        try:
+            os.symlink(self.tmp / "main.tex", self.tmp / "x.md")
+        except OSError:
+            self.skipTest("no right to create a file symlink")
+        self.config(log="x.md")
+        self.assert_stops()
+
+    def test_first_report_creates_the_log(self):
+        self.prepare()
+        out = self.report()
+        self.assertEqual(out.rstrip().splitlines()[-1], "LOG audits-log.md")
+        self.assertEqual(len(self.data_rows()), 1)
+        self.assertNotIn(b"\r", self.log.read_bytes())
+
+    def test_second_report_appends_one_row(self):
+        self.prepare()
+        self.report()
+        first = self.log.read_bytes()
+        self.report()
+        second = self.log.read_bytes()
+        self.assertEqual(second[:len(first)], first)
+        added = second[len(first):].decode("utf-8")
+        self.assertEqual(added.count("\n"), 1)
+        self.assertEqual(ac.split_row(added)[-1], "audits/2026-01-02-2.md")
+
+    def test_row_matches_the_printed_counts(self):
+        self.prepare()
+        out = self.report()
+        line = next(l for l in out.splitlines() if l.startswith("COUNT "))
+        count = {a or b: int(n) for a, b, n in re.findall(r'(?:"([^"]+)"|(\w+))=(\d+)', line)}
+        uncited = int(re.search(r"^UNCITED sentences=(\d+)", out, re.M).group(1))
+        head = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        fp = re.search(r"^Fingerprint: `([0-9a-f]{12})`", head, re.M).group(1)
+        rows = self.cache("rows.json")
+        self.assertEqual(ac.split_row(self.data_rows()[0]), [str(v) for v in (
+            "2026-01-02", "Related Work", fp, len(rows["rows"]), rows["meta"]["papers"],
+            count["no supporting quote found"], count.get("not checked", 0), count["no source text"],
+            count["quote found"], count["uncovered_rows"], uncited, count["bib_problems"],
+            "audits/2026-01-02.md")])
+
+    def test_log_holds_no_paper_text(self):
+        self.prepare()
+        self.report()
+        rows = self.cache("rows.json")["rows"]
+        sentences = [r["sentence"] for r in rows]
+        quotes = list(self.QUOTES.values())
+        keys = [r["key"] for r in rows]
+        text = self.log.read_text(encoding="utf-8")
+        self.assertEqual(log_leaks(text, "Related Work", sentences + quotes, keys), ([], []))
+
+        special = ["the_sparse [gating] * halves routing & memory cost", "a_b [c] * d & e", "the\\_a set\\_b in",
+                   "100\\% of a\\_b \\& c"]
+        odd_keys = ["k_1[x]*&y"]
+        good = self.data_rows()[0]
+        cells = ac.split_row(good)
+        for leak in sentences + quotes + keys + special + odd_keys:
+            shown = ac.md(leak, 80)
+            for name, row in (("extra column", good + f" {shown} |"),
+                              ("section", "| " + " | ".join([cells[0], shown, *cells[2:]]) + " |"),
+                              ("report", "| " + " | ".join([*cells[:-1], shown]) + " |")):
+                with self.subTest(leak=leak, where=name):
+                    bad = text.replace(good, row)
+                    shape, hits = log_leaks(bad, "Related Work", sentences + quotes + special, keys + odd_keys)
+                    self.assertTrue(shape)
+                    self.assertTrue(hits)
+
+    def test_row_escapes_the_section(self):
+        row = ac.log_row({"section": "A | B\nC\x07D", "papers": 1}, [], {}, 0, None, 0, "2026-01-02",
+                         "audits/2026-01-02.md")
+        cells = ac.split_row(row)
+        self.assertEqual(len(cells), 13)
+        self.assertEqual(cells[1], "A | B CD")
+        self.assertEqual(len(row.splitlines()), 1)
+
+    def test_section_with_a_pipe_end_to_end(self):
+        tex = self.tmp / "sections" / "related.tex"
+        tex.write_text(tex.read_text(encoding="utf-8").replace("{Related Work}", "{A | B}"), encoding="utf-8")
+        self.config(section="A | B")
+        self.prepare()
+        self.report()
+        cells = ac.split_row(self.data_rows()[0])
+        self.assertEqual((len(cells), cells[1]), (13, "A | B"))
+
+    def test_append_keeps_crlf_and_earlier_bytes(self):
+        before = b"# x\r\n| a |\r\nend\xff"
+        self.log.write_bytes(before)
+        self.assertIsNone(ac.append_log(self.tmp, "audits-log.md", "| row |"))
+        self.assertEqual(self.log.read_bytes(), before + b"\r\n| row |\r\n")
+
+    def test_log_off(self):
+        self.config(log=False)
+        self.prepare()
+        out = self.report()
+        self.assertNotIn("LOG", out)
+        self.assertFalse(self.log.exists())
+        self.assertTrue((self.tmp / "audits" / "2026-01-02.md").exists())
+
+    def test_log_moved(self):
+        (self.tmp / "notes").mkdir()
+        self.config(log="notes\\log.MD")
+        self.prepare()
+        self.assertIn("LOG notes/log.MD", self.report().splitlines())
+        self.assertTrue((self.tmp / "notes" / "log.MD").is_file())
+        self.assertFalse(self.log.exists())
+
+    def assert_not_written(self, rel):
+        self.assertTrue(ac.append_log(self.tmp, rel, "| row |"))
+        self.config(log=rel)
+        self.prepare()
+        out = self.report()
+        self.assertIn(f"WARN  audit log not written ({rel}): ", out)
+        self.assertNotIn("\nLOG ", out)
+        self.assertTrue((self.tmp / "audits" / "2026-01-02.md").is_file())
+
+    def test_folder_at_the_log_path_warns(self):
+        self.log.mkdir()
+        self.assert_not_written("audits-log.md")
+
+    def test_missing_parent_folder_warns(self):
+        self.assert_not_written("nowhere/log.md")
+        self.assertFalse((self.tmp / "nowhere").exists())
+
+    def test_old_cache_gives_dashes(self):
+        self.prepare()
+        p = self.tmp / "audits" / ".cache" / "rows.json"
+        data = self.cache("rows.json")
+        del data["meta"]["fingerprint"], data["uncited"]
+        p.write_text(json.dumps(data), encoding="utf-8")
+        self.report()
+        cells = ac.split_row(self.data_rows()[0])
+        self.assertEqual((cells[2], cells[10]), ("-", "-"))
+
+    def test_only_the_report_and_cache_go_under_audits(self):
+        self.prepare()
+        before = set((self.tmp / "audits").iterdir())
+        self.report()
+        self.assertEqual({p.name for p in set((self.tmp / "audits").iterdir()) - before}, {"2026-01-02.md"})
+        self.assertEqual({p.name for p in (self.tmp / "audits").iterdir()},
+                         {".gitignore", ".cache", "2026-01-02.md"})
+        self.assertEqual((self.tmp / "audits" / ".gitignore").read_text(encoding="utf-8"), "*\n")
 
 
 class Uncited(Project):
@@ -729,8 +1067,8 @@ class MoreQuotes(unittest.TestCase):
     def check(self, status, quotes, text="alpha beta gamma delta epsilon zeta eta theta"):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "f.txt").write_text(text, encoding="utf-8")
-        return ac.check_quotes(self.ROWS, {"k": {"file": "f.txt", **status}}, quotes, tmp)["r1"]["result"]
+        (tmp / ac.key_file("k")).write_text(text, encoding="utf-8")
+        return ac.check_quotes(self.ROWS, {"k": {"file": ac.key_file("k"), **status}}, quotes, tmp)["r1"]["result"]
 
     def test_truncated_paper_with_no_quote_is_no_source_text(self):
         r = self.check({"status": "ok", "truncated": True, "pages": "100 of 140"}, {"r1": None})
@@ -739,6 +1077,23 @@ class MoreQuotes(unittest.TestCase):
     def test_unreadable_status_is_no_source_text(self):
         r = self.check({"status": "unreadable text"}, {"r1": None})
         self.assertEqual(r, "no source text (unreadable text)")
+
+
+    def test_absent_row_is_not_checked(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / ac.key_file("k")).write_text("alpha beta gamma delta epsilon zeta eta theta", encoding="utf-8")
+        res = ac.check_quotes(self.ROWS, {"k": {"file": ac.key_file("k"), "status": "ok"}}, {}, tmp)["r1"]
+        self.assertEqual(res, {"quote": None, "note": ac.NOT_CHECKED_NOTE, "result": ac.NOT_CHECKED})
+
+    def test_non_ok_status_beats_not_checked(self):
+        r = self.check({"status": "no PDF"}, {})
+        self.assertEqual(r, "no source text (no PDF)")
+
+    def test_truncated_absent_is_not_checked(self):
+        trunc = {"status": "ok", "truncated": True, "pages": "100 of 140"}
+        self.assertEqual(self.check(trunc, {}), ac.NOT_CHECKED)
+        self.assertTrue(self.check(trunc, {"r1": None}).startswith("no source text (truncated"))
 
     def test_too_many_pieces(self):
         q = "alpha beta gamma ... delta epsilon zeta ... eta theta alpha ... beta gamma delta"
@@ -757,11 +1112,11 @@ class Uncovered(unittest.TestCase):
     def check(self, reply, sentence=SENT, status=None):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "f.txt").write_text(self.TEXT, encoding="utf-8")
+        (tmp / ac.key_file("k")).write_text(self.TEXT, encoding="utf-8")
         row = {"id": "r1", "sid": "s1", "key": "k"}
         if sentence is not None:
             row["sentence"] = sentence
-        st = {"file": "f.txt", **(status or {"status": "ok"})}
+        st = {"file": ac.key_file("k"), **(status or {"status": "ok"})}
         return ac.check_quotes([row], {"k": st}, {"r1": reply}, tmp)["r1"]
 
     QUOTE = "alpha beta gamma delta epsilon zeta"
@@ -781,6 +1136,7 @@ class Uncovered(unittest.TestCase):
     def test_string_null_and_object_forms(self):
         self.assertEqual(self.check(self.QUOTE)["result"], ac.FOUND)
         self.assertEqual(self.check(None)["result"], ac.NOT_FOUND)
+        self.assertEqual(self.check("")["result"], ac.NOT_FOUND)
         r = self.check({"quote": self.QUOTE, "uncovered": ["cut cost by 50% on"]})
         self.assertEqual(r["result"], ac.FOUND)
         self.assertEqual(r["uncovered"], ["cut cost by 50% on"])
@@ -828,17 +1184,26 @@ class Uncovered(unittest.TestCase):
         self.assertNotIn("uncovered", r)
 
     def test_malformed_objects(self):
-        self.assertEqual(self.check({"uncovered": ["cut cost by 50%"]})["result"], ac.NOT_FOUND)
-        self.assertEqual(self.check({"quote": 5})["result"], ac.NOT_FOUND)
+        self.assertEqual(self.check({"uncovered": ["cut cost by 50%"]})["result"], ac.NOT_CHECKED)
+        self.assertEqual(self.check({"quote": 5})["result"], ac.NOT_CHECKED)
         r = self.check({"quote": self.QUOTE, "uncovered": "cut cost by 50%"})
         self.assertEqual(r["result"], ac.FOUND)
         self.assertNotIn("uncovered", r)
-        self.assertEqual(self.check(["a list"])["result"], ac.NOT_FOUND)
+        self.assertEqual(self.check(["a list"])["result"], ac.NOT_CHECKED)
         self.assertFalse(ac.parse_reply(["a list"])[2])
         self.assertTrue(ac.parse_reply({"quote": None})[2])
         self.assertFalse(ac.parse_reply({"quote": "q", "uncovered": "one string"})[2])
         self.assertFalse(ac.parse_reply({"text": "q"})[2])
         self.assertFalse(ac.parse_reply({"quote": 5})[2])
+
+    def test_null_with_a_malformed_uncovered_is_an_answer(self):
+        for uncovered in ("cut cost by 50%", 5, {"a": 1}):
+            for quote in (None, ""):
+                r = self.check({"quote": quote, "uncovered": uncovered})
+                self.assertEqual(r["result"], ac.NOT_FOUND, (quote, uncovered))
+        trunc = {"status": "ok", "truncated": True, "pages": "1 of 2"}
+        r = self.check({"quote": None, "uncovered": "x"}, status=trunc)
+        self.assertTrue(r["result"].startswith("no source text (truncated"), r)
 
     def test_row_without_sentence_ignores_pieces(self):
         r = self.check({"quote": self.QUOTE, "uncovered": ["cut cost by 50%"]}, sentence=None)
@@ -907,6 +1272,113 @@ class UncoveredReport(Project):
         out, _ = self.pipeline(quotes)
         self.assertIn("uncovered_rows=1", out)
         self.assertIn("WARN  reply for row r2 is malformed", out)
+
+    def test_malformed_uncovered_on_a_null_warns_without_saying_not_checked(self):
+        out, _ = self.pipeline({"r1": {"quote": None, "uncovered": "a string"}})
+        warn = next(l for l in out.splitlines() if l.startswith("WARN  reply for row r1"))
+        self.assertIn("its list of uncovered pieces was ignored", warn)
+        self.assertNotIn("not checked", warn)
+
+    def test_rejected_quote_from_a_partly_read_paper_says_so(self):
+        out, _ = self.pipeline({
+            "r1": "a paraphrase of the paper that is not in its text",
+            "r2": "too short",
+            "r3": "another paraphrase that the paper never says anywhere",
+            "r4": None,
+            "unread": ["r1", "r2", "r4", "r99"],
+        })
+        self.assertNotIn("unknown row 'unread'", out)
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        for rid in ("r1", "r2"):
+            self.assertEqual(v[rid]["result"], ac.NOT_FOUND, rid)
+            self.assertIn(ac.UNREAD_NOTE, v[rid]["note"], rid)
+        self.assertNotIn(ac.UNREAD_NOTE, v["r3"]["note"])
+        self.assertEqual(v["r4"]["result"], ac.NOT_CHECKED)  # no quote from a part is no answer
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        block = text.split("### r1 ")[1].split("### ")[0]
+        self.assertIn("the agent did not read the whole paper", block)
+
+    def test_found_quote_from_a_partly_read_paper_is_found(self):
+        self.pipeline({"r1": self.QUOTES["r1"]["quote"], "unread": ["r1"]})
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        self.assertEqual((v["r1"]["result"], v["r1"]["note"]), (ac.FOUND, ""))
+
+    def unread_case(self, unread, **rows):
+        quotes = {"r1": "a paraphrase of the paper that is not in its text", "r2": None}
+        out, _ = self.pipeline({**quotes, **rows, "unread": unread})
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        return out, v
+
+    def test_unread_left_as_true_is_not_a_plain_negative(self):
+        for shape in (True, "yes", {"k": 1}, 1, ["no-such-row"], [None]):
+            out, v = self.unread_case(shape)
+            self.assertIn('WARN  "unread" in the quotes file', out, shape)
+            self.assertIn("list of row ids", out, shape)
+            self.assertNotIn("unknown row 'unread'", out)
+            self.assertIn(ac.UNREAD_UNSURE_NOTE, v["r1"]["note"], shape)
+
+    def test_unread_cite_keys_and_loose_row_ids_mark_the_rows(self):
+        for shape in (["alpha2020"], "r1", ["R1"], [" r1 "]):
+            out, v = self.unread_case(shape)
+            self.assertIn(ac.UNREAD_NOTE, v["r1"]["note"], shape)
+            self.assertNotIn(ac.UNREAD_UNSURE_NOTE, v["r1"]["note"], shape)
+            self.assertNotIn('WARN  "unread"', out, shape)
+
+    def test_unread_inside_a_row_marks_that_row(self):
+        out, v = self.unread_case([], r1={"quote": "a paraphrase that the paper never says at all", "unread": True})
+        self.assertIn(ac.UNREAD_NOTE, v["r1"]["note"])
+
+    def test_no_unread_adds_no_note_and_no_warn(self):
+        for shape in ([], None, False):
+            out, v = self.unread_case(shape)
+            self.assertNotIn('WARN  "unread"', out, shape)
+            self.assertNotIn("whole paper", v["r1"]["note"], shape)
+
+    def test_list_item_without_quote_is_not_checked(self):
+        out, _ = self.pipeline([{"row": "r1"}, {"row": "r2", "quote": None}])
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        self.assertEqual(v["r1"]["result"], ac.NOT_CHECKED)
+        self.assertEqual(v["r2"]["result"], ac.NOT_FOUND)
+
+    def test_missing_verify_row_is_not_checked(self):
+        self.pipeline({"r1": self.QUOTES["r1"]["quote"], "r3": None})
+        vp = self.tmp / "audits" / ".cache" / "verify.json"
+        v = json.loads(vp.read_text(encoding="utf-8"))
+        del v["r3"]
+        vp.write_text(json.dumps(v), encoding="utf-8")
+        code, rep = run(self.tmp, "report", "--date", "2026-01-03")
+        self.assertEqual(code, 0, rep)
+        text = (self.tmp / "audits" / "2026-01-03.md").read_text(encoding="utf-8")
+        self.assertIn("| r3 | sections/related.tex:", text)
+        not_checked = text.split("## Not checked")[1].split("\n## ")[0]
+        self.assertIn("### r3 ", not_checked)
+
+    def test_unusable_rows_reported_as_not_checked(self):
+        out, rep = self.pipeline({
+            "r1": "sparse gating halves the routing cost of large models",
+            "r2": "Dense attention remains the default choice in prior systems",
+            "r4": ["a list"],
+        })
+        self.assertIn("WARN  reply for row r4 is malformed", out)
+        self.assertIn("so the row is reported as not checked", out)
+        self.assertNotIn("for this paper", ac.NOT_CHECKED_NOTE)
+        self.assertNotIn("agent", ac.NOT_CHECKED_NOTE)
+        self.assertIn('COUNT "no supporting quote found"=0 "not checked"=2 "no source text"=1 "quote found"=2 uncovered_rows=0', out)
+        self.assertIn('COUNT "no supporting quote found"=0 "not checked"=2 "no source text"=1 "quote found"=2 bib_problems=2', rep)
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^## (.+)$", text, re.M),
+                         ["Bib entry problems (2)", "No supporting quote found (0)", "Not checked (2)",
+                          "No source text (1)", "Quote found (2)", "Uncited sentences, not audited (1)",
+                          "Index in paper order (5)"])
+        section = text.split("\n## Not checked (2)")[1].split("\n## ")[0]
+        line = ("Result: not checked; no usable answer was recorded for this row: run /audit-citations again "
+                "or check it by hand.")
+        self.assertEqual(section.count(line), 2)
+        self.assertIn("### r4 ", section)
+        self.assertIn("### r5 ", section)
+        self.assertNotIn("Offered quote", section)
+        self.assertIn("### r3 ", text.split("\n## No source text (1)")[1].split("\n## ")[0])
+        self.assertIn("| r5 | sections/related.tex:7 | epsilon2018 | not checked |", text)
 
     def test_old_verify_json_reports_as_before(self):
         self.pipeline({"r1": self.QUOTES["r1"]["quote"]})

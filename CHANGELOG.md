@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0 (2026-12-26)
+
+Added
+
+- Number check (opt-in, `"numbers": true` in `research.config.json`): a number tagged `% [results: id]` in the tex must equal that row's `value` in the results file, or the checker warns with the file, line, id and both values. Untagged numbers that match no row are listed as INFO. Each file named on a results `Source:` line must exist and lie under a `sources` folder. Never a FAIL; the exit code does not change. A number with asymmetric error bars (`81.4^{+0.3}_{-0.2}`) is read as its main value, and the untouched results template gives no warning. Scientific notation (`3.2e-5`, `$3.2\times10^{-5}$`) is compared with its exponent; a power of ten the checker cannot read gives a "not compared" warning. Tag a number only where the text writes it as the row does: `21` does not match `21/50`.
+- `/draft-section` and `/revise` write a `% [results: id]` tag beside each number they copy. `/check-citations` reports number lines and never edits a number or a results row to clear one. `/mock-review` starts its number check from the checker's list. `/research-init --paper` turns the number check on for new projects.
+- `sources.analysis` in `research.config.json` for the scripts that turn data into the results file and figures, apart from the experiment code in `sources.code`. `/research-init` asks for both, and in an existing project only suggests the new key.
+- New eval case `mock-review-method-sources`.
+- `/audit-citations` report step appends one line of counts to `audits-log.md` at the project root, meant to be committed: date, section, fingerprint, rows, papers, the count per result, uncovered rows, uncited sentences, bib problems and the report name. No quotes, sentences, keys or titles. `"audit": {"log": false}` turns it off, and `"audit": {"log": "<path>.md"}` moves it (inside the project, not under `audits/`). The line records that an audit ran, not that the report was read.
+- `/research-init`: new projects get a short Layout section in `CLAUDE.md` that says where the plugin's files and folders are, with a link to the full table in the guide. For an existing `CLAUDE.md` (adopt, or a project set up earlier) it shows the section and adds it only if you say yes; run `/research-init adopt` again in an older project to get it.
+
+Changed
+
+- Security: the checker and `/audit-citations` no longer open a network path (`//host/share`, `\\host\share`) that a project names. On Windows, checking a project from someone else could make the computer contact a host named in `\input`, `research.config.json` or a cite key, and send it the user's login. Such a path in `docs`, `bibs`, `tex`, `results` or `sources` now stops the check with a message, and in `\input` it gives a warning. If your own project lists files this way, write their paths relative to the project; for `docs` and `bibs` a mapped drive letter works too.
+- Checker: a commented-out row in a results table is no longer read as a row, by the number check or the figures check. A figure whose manifest names such a row now gets a "not in" warning.
+- `/audit-citations`: a cited sentence with no usable answer from the agent (a reply that is not valid JSON, a reply that skips the row, a malformed row value, or a row the agent could not read its paper for) is reported under a new heading, `Not checked`, with "run `/audit-citations` again or check it by hand", instead of under `no supporting quote found`. The `COUNT` lines of `verify` and `report` gain a `"not checked"` field. When an agent answers more than once, the command uses its last valid answer; every quote is still checked word for word. This replaces the 0.6.0 handling of a paper the agent could not read in full: its rows without a quote are no longer marked `not read: check by hand` in the list shown to you, and the report no longer lists them under `no supporting quote found`; both list them under `not checked`. A quote from such a paper that is not found in the source gets the note that the agent did not read the whole paper, so check it by hand.
+- `/audit-citations`: the command now runs each script call on its own, without joining commands, so the pre-approved tool rules match them.
+- `sources.code` may be a link to an external repository (`http://` or `https://`); the checker does not report it as missing and nothing fetches it.
+- `/mock-review` no longer reports an empty plan section 5 as a weakness when the method is in the `sources.method` files. The review header has a new `Method sources:` line: the method files read, whether plan section 5 is empty, and any listed file it could not read (missing, a folder, or a format such as .docx). The method section must be a `##` heading in the plan, as in the template (`## 5. Method`); at another heading level it is reported as `not found`.
+- The guide and the shared Method rules say an empty plan section 5 is fine when `sources.method` is set, and that a .docx method file should be converted to Markdown or PDF.
+- `audit_citations.py` no longer writes only under `audits/`: the report step also appends that one line.
+
 ## 0.6.0 (2026-12-11)
 
 Added

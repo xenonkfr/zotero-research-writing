@@ -26,6 +26,8 @@ Also check, in every review:
 - post-cutoff papers presented as baselines instead of concurrent work
 - identifying details, if `paper.anonymous` is true
 
+Where the method is written (an empty plan section 5, a method kept in separate files) is a header fact, not a weakness of the paper. A method file that could not be read goes in the header too.
+
 ## Review file format
 
 Write Markdown with these sections in this order.
@@ -36,6 +38,7 @@ Write Markdown with these sections in this order.
 - Date: YYYY-MM-DD
 - Files reviewed: main.tex, ...
 - PDF read: yes | no
+- Method sources: <files read, or "none">; plan section 5: empty | has text | not found | no plan; not read: <file (reason), ...> | none
 - Venue: <paper.venue, or "not set">
 
 ## Summary

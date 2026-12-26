@@ -29,13 +29,20 @@ verify  Reads a JSON file of offered quotes and checks each quote against the ca
         up to 3 pieces of the cited sentence the quote does not cover, each kept only if its
         words (3 or more; LaTeX commands, cites and math ignored) are a run of whole words of
         the sentence, and shown as the sentence's own words. The list form
-        [{"row": ..., "quote": ..., "uncovered": [...]}] is accepted too.
-report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
+        [{"row": ..., "quote": ..., "uncovered": [...]}] is accepted too. A top-level "unread" list
+        names the rows (or cite keys) whose agent did not read the whole paper: a rejected quote
+        is noted as such, and a row without a quote is "not checked". Any other value gets a
+        WARN, and every row without a supporting quote is noted.
+report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report), then appends one
+        line of counts (no quotes, sentences, keys or titles) to audits-log.md at the project
+        root, a file meant to be committed. "audit": {"log": "<path>.md"} moves it (inside the
+        project, not under audits/ or .git/); "log": false turns it off.
 clean   Deletes audits/.cache/.
 
 The section comes from --section, else "audit": {"section": "..."} in
-research.config.json, else "Related Work". Nothing outside audits/ is written; audits/
-gets a .gitignore containing "*" so reports and cached text are not committed.
+research.config.json, else "Related Work". Nothing outside audits/ is written except that
+one appended line; audits/ gets a .gitignore containing "*" so reports and cached text are
+not committed.
 
 Exit codes: 0 ran, 2 could not run.
 """
@@ -55,10 +62,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_citations import (  # noqa: E402  (also sets stdout to UTF-8)
     CITE, CONFIG_NAME, TEX_INPUT, TEX_OPT, ConfigError, cite_keys, find_root,
-    load_config, split_comment,
+    load_config, network_path, safe, split_comment,
 )
 
 DEFAULT_SECTION = "Related Work"
+AUDIT_LOG_DEFAULT = "audits-log.md"
+AUDIT_LOG_HEAD = (
+    "# Audit log",
+    "",
+    "One line per /audit-citations report, written by the script: counts only. The reports stay in audits/, "
+    "which is not committed. A line shows that an audit ran, not that anyone read the report. Keep this file "
+    "for this log only. Add nothing below the table.",
+    "",
+    "| Date | Section | Fingerprint | Rows | Papers | No supporting quote | Not checked | No source text "
+    "| Quote found | Uncovered rows | Uncited sentences | Bib problems | Report |",
+    "|" + " --- |" * 13,
+)
 ZOTERO = "http://localhost:23119/api"
 QUOTE_CAP = 300
 MIN_QUOTE_WORDS = 6
@@ -73,6 +92,12 @@ FOUND = "quote found"
 NOT_FOUND = "no supporting quote found"
 NO_TEXT = "no source text"
 UNREADABLE = "unreadable text"
+NOT_CHECKED = "not checked"
+UNREAD_NOTE = "the agent did not read the whole paper, so check it by hand"
+UNREAD_UNSURE_NOTE = ("an agent did not read a whole paper and which rows that affects was not recorded, "
+                      "so check it by hand")
+NOT_CHECKED_NOTE = ("no usable answer was recorded for this row: run /audit-citations again or check it "
+                    "by hand")
 
 SECTION = re.compile(r"\\section\*?\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}")
 # natbib and biblatex forms too; the checker's TEX_CITE knows only the classic ones.
@@ -135,10 +160,36 @@ def project():
     if not isinstance(section, str) or not section.strip():
         raise Stop(f'{CONFIG_NAME}: "audit.section" must be a non-empty string')
     cfg["audit_section"] = section
+    cfg["audit_log"] = audit_log_path(root, audit.get("log", AUDIT_LOG_DEFAULT))
     z = raw.get("zotero") or {}
     key = z.get("collection_key", "") if isinstance(z, dict) else ""
     cfg["zotero_collection"] = key.strip() if isinstance(key, str) and re.fullmatch(r"\s*[A-Z0-9]{8}\s*", key) else ""
     return root, cfg
+
+
+def audit_log_path(root, value):
+    """The "audit.log" value as a project-relative path with forward slashes, or "" for off."""
+    if value is False:
+        return ""
+    bad = Stop(f'{CONFIG_NAME}: "audit.log" must be a .md file path inside the project '
+               "(not under audits/ or .git/), or false")
+    if not isinstance(value, str) or not value:
+        raise bad
+    # the same checks on every OS; ':' covers drive letters and NTFS alternate data streams,
+    # and Windows drops a trailing '.' or space, so "audits./x.md" would land in audits/
+    parts = re.split(r"[/\\]", value)
+    if (":" in value or any(unicodedata.category(c).startswith("C") for c in value)
+            or any(not part or part.endswith((".", " ")) for part in parts)):
+        raise bad
+    # resolved too: a link may lead into audits/, out of the project or to another kind of file
+    try:
+        real = root.joinpath(*parts).resolve().relative_to(root.resolve()).parts
+    except (OSError, RuntimeError, ValueError):
+        raise bad
+    for found in (parts, real):
+        if not found or found[0].casefold() in ("audits", ".git") or not found[-1].casefold().endswith(".md"):
+            raise bad
+    return "/".join(parts)
 
 
 def audits_dir(root):
@@ -200,6 +251,9 @@ def tex_lines(root, path, seen, out, warns):
             pos = m.end()
             name = m.group(1).strip()
             name = name if Path(name).suffix else name + ".tex"
+            if network_path(name):
+                warns.append(f"{rel}:{n}: \\input of a network path refused: {safe(m.group(1).strip())}")
+                continue
             target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
             if target is None:
                 warns.append(f"{rel}:{n}: \\input target not found: {m.group(1).strip()}")
@@ -835,7 +889,7 @@ def fetch_dir(keys, folder, cache):
     status = {}
     for k in keys:
         p = folder / f"{k}.txt"
-        if p.resolve().parent != folder.resolve() or not p.is_file():
+        if network_path(k) or p.resolve().parent != folder.resolve() or not p.is_file():
             status[k] = {"status": "no text file"}
             continue
         text = p.read_text(encoding="utf-8")
@@ -906,6 +960,14 @@ def parse_reply(value):
     return None, [], False
 
 
+def has_answer(value):
+    """Whether a row's reply holds a readable answer (a quote or null), whatever its
+    "uncovered" field holds."""
+    if value is None or isinstance(value, str):
+        return True
+    return isinstance(value, dict) and "quote" in value and isinstance(value["quote"], (str, type(None)))
+
+
 def _word_keys(text):
     """(tokens, [(key, token index)]) for stripped text; a key ignores case, layout and the
     punctuation around a word. Tokens that are only punctuation get no key."""
@@ -948,14 +1010,38 @@ def check_uncovered(sentence, pieces, key=None):
     return kept, not_in, other
 
 
-def check_quotes(rows, status, quotes, cache):
+def unread_rows(value, rows):
+    """(the ids of the rows an "unread" value names, whether part of it names none).
+
+    A row id in any case or with spaces counts, and a cite key stands for all its rows."""
+    if value is None or value is False:
+        return set(), False
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return set(), True
+    named, unsure = set(), False
+    for x in value:
+        x = x.strip() if isinstance(x, str) else None
+        found = {r["id"] for r in rows if x is not None and (r["id"].lower() == x.lower() or r.get("key") == x)}
+        named |= found
+        unsure = unsure or not found
+    return named, unsure
+
+
+def check_quotes(rows, status, quotes, cache, unread=(), unsure=False):
     results, texts = {}, {}
     for r in rows:
         st = status.get(r["key"], {"status": "not fetched"})
-        q, pieces, _ = parse_reply(quotes.get(r["id"]))
+        value = quotes.get(r["id"])
+        q, pieces, _ = parse_reply(value)
+        partly = r["id"] in unread or (isinstance(value, dict) and bool(value.get("unread")))
         res = {"quote": q or None, "note": ""}
         if st["status"] != "ok":
             res["result"] = f"{NO_TEXT} ({st['status']})"
+        elif r["id"] not in quotes or (not q and (partly or not has_answer(value))):
+            res["result"] = NOT_CHECKED
+            res["note"] = NOT_CHECKED_NOTE
         elif not q and st.get("truncated"):
             res["result"] = f"{NO_TEXT} (truncated: Zotero indexed {st.get('pages') or 'part'} pages)"
             res["note"] = "no quote in the indexed part"
@@ -963,7 +1049,8 @@ def check_quotes(rows, status, quotes, cache):
             res["result"] = NOT_FOUND
         else:
             if r["key"] not in texts:
-                texts[r["key"]] = normalise((cache / st["file"]).read_text(encoding="utf-8"))
+                # named from the key, not from fetch.json: a project may come with its own cache folder
+                texts[r["key"]] = normalise((cache / key_file(r["key"])).read_text(encoding="utf-8"))
             if len(q.split()) < MIN_QUOTE_WORDS:
                 res["result"] = NOT_FOUND
                 res["note"] = f"the offered quote has fewer than {MIN_QUOTE_WORDS} words"
@@ -975,6 +1062,10 @@ def check_quotes(rows, status, quotes, cache):
             else:
                 res["result"] = NOT_FOUND
                 res["note"] = "the offered quote is not in the source"
+            if partly and res["result"] != FOUND:
+                res["note"] += "; " + UNREAD_NOTE
+        if unsure and not partly and res["result"] == NOT_FOUND:
+            res["note"] = "; ".join(x for x in (res["note"], UNREAD_UNSURE_NOTE) if x)
         if res["result"] == FOUND and pieces and r.get("sentence"):
             kept, not_in, other = check_uncovered(r["sentence"], pieces, r.get("key"))
             if kept:
@@ -1124,11 +1215,53 @@ def uncited_lines(uncited):
     return out
 
 
+def cell(text, cap=80):
+    """User text for one cell of a table row: one line, no control characters, Markdown escaped."""
+    text = " ".join(str(text).split())
+    return md("".join(c for c in text if not unicodedata.category(c).startswith("C")), cap)
+
+
+def log_row(meta, rows, counts, flagged, uncited, bib_problems, today, report_rel):
+    """The audit log's table row for one report: counts only, nothing from the papers or their text."""
+    values = [today, cell(meta["section"]), meta.get("fingerprint") or "-", len(rows), meta["papers"],
+              *(counts.get(g, 0) for g in (NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND)), flagged,
+              "-" if uncited is None else len(uncited["sentences"]), bib_problems, report_rel]
+    return "| " + " | ".join(str(v) for v in values) + " |"
+
+
+def append_log(root, rel, row):
+    """Append the row in binary, so earlier bytes are never decoded or rewritten.
+    Returns None, or why the line was not written."""
+    path = root / rel
+    try:
+        head = last = b""
+        try:
+            with open(path, "rb") as f:
+                head = f.read(65536)
+                if head:
+                    f.seek(-1, 2)
+                    last = f.read(1)
+        except FileNotFoundError:
+            pass
+        if head:
+            i = head.find(b"\n")
+            end = b"\r\n" if i > 0 and head[i - 1:i] == b"\r" else b"\n"
+            start = b"" if last == b"\n" else end
+        else:
+            end = b"\n"
+            start = "".join(line + "\n" for line in AUDIT_LOG_HEAD).encode("utf-8")
+        with open(path, "ab") as f:
+            f.write(start + row.encode("utf-8") + end)
+    except OSError as e:
+        return e.strerror or str(e)
+    return None
+
+
 def write_report(root, rows, meta, bib, results, today, status=None, uncited=None):
-    order = [NOT_FOUND, NO_TEXT, FOUND]
+    order = [NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND]
     group = {g: [] for g in order}
     for r in rows:
-        res = results.get(r["id"], {"result": NOT_FOUND, "quote": None, "note": "no quote was checked"})
+        res = results.get(r["id"], {"result": NOT_CHECKED, "quote": None, "note": NOT_CHECKED_NOTE})
         g = next(g for g in order if res["result"].startswith(g))
         group[g].append((r, res))
     group[FOUND].sort(key=lambda x: not x[1].get("uncovered"))  # stable: flagged rows first
@@ -1165,8 +1298,10 @@ def write_report(root, rows, meta, bib, results, today, status=None, uncited=Non
         out += ["Notes (not counted):", ""] + [f"- {md(b['problem'])}" for b in notes] + [""]
     if not bib:
         out.append("None.")
-    titles = {NOT_FOUND: "No supporting quote found", NO_TEXT: "No source text", FOUND: "Quote found"}
+    titles = {NOT_FOUND: "No supporting quote found", NOT_CHECKED: "Not checked", NO_TEXT: "No source text", FOUND: "Quote found"}
     for g in order:
+        if g == NOT_CHECKED and not group[g]:
+            continue
         extra = f"; {flagged} with parts the quote does not cover" if g == FOUND and flagged else ""
         out += ["", f"## {titles[g]} ({len(group[g])}{extra})", ""]
         if not group[g]:
@@ -1692,32 +1827,41 @@ def cmd_verify(args, root, cfg):
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Stop(f"cannot read quotes from {args.infile}: {e}")
     if isinstance(data, list):
-        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered") if x in d} if "uncovered" in d
-                                    else d.get("quote"))
+        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered", "unread") if x in d}
+                                    if "uncovered" in d or "unread" in d or "quote" not in d else d["quote"])
                 for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
         raise Stop('quotes file must be a JSON object {"<row id>": "quote", null or {"quote": ..., "uncovered": [...]}}')
+    unread, unsure = unread_rows(data.pop("unread", None), rows)
     known = {r["id"] for r in rows}
     data = {str(k): v for k, v in data.items()}
     unknown = sorted(k for k in data if k not in known)
-    results = check_quotes(rows, status, data, root / "audits" / ".cache")
+    results = check_quotes(rows, status, data, root / "audits" / ".cache", unread, unsure)
     save_json(root, "verify.json", results)
+    if unsure:
+        print('WARN  "unread" in the quotes file does not say which rows were not read in full. Write it as a list '
+              'of row ids, e.g. "unread": ["r4", "r7"], and run verify again. Until then every row without a '
+              "supporting quote is noted.")
     for w in unknown[:UNKNOWN_SHOWN]:  # ids come from the agent's reply: capped and escaped
         print(f"WARN  quote for unknown row {ascii(w[:ROW_ID_CAP])}{'...' if len(w) > ROW_ID_CAP else ''} ignored")
     if len(unknown) > UNKNOWN_SHOWN:
         print(f"WARN  quotes for {len(unknown) - UNKNOWN_SHOWN} more unknown rows ignored")
     for r in rows:
-        if not parse_reply(data.get(r["id"]))[2]:
+        value = data.get(r["id"])
+        ok = parse_reply(value)[2]
+        if not ok:
+            what = ("its list of uncovered pieces was ignored" if has_answer(value)
+                    else "no answer could be read from it, so the row is reported as not checked")
             print(f"WARN  reply for row {r['id']} is malformed (want a quote, null or {{\"quote\": ..., \"uncovered\": [...]}}); "
-                  "what could not be read was ignored")
+                  + what)
     for r in rows:
         print(f"{r['id']}\t{r['key']}\t{results[r['id']]['result']}")
     counts = {}
     for res in results.values():
-        g = next((g for g in (NOT_FOUND, NO_TEXT, FOUND) if res["result"].startswith(g)), res["result"])
+        g = next((g for g in (NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND) if res["result"].startswith(g)), res["result"])
         counts[g] = counts.get(g, 0) + 1
     flagged = sum(1 for res in results.values() if res.get("uncovered"))
-    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NO_TEXT, FOUND))
+    print("COUNT " + " ".join(f'"{g}"={counts.get(g, 0)}' for g in (NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND))
           + f" uncovered_rows={flagged}")
 
 
@@ -1731,11 +1875,18 @@ def cmd_report(args, root, cfg):
         raise Stop("--date must be YYYY-MM-DD")
     p, counts, flagged = write_report(root, data["rows"], data["meta"], bib, results, today, status,
                                        data.get("uncited"))
-    print(f"REPORT {p.relative_to(root).as_posix()}")
+    report_rel = p.relative_to(root).as_posix()
+    bib_problems = sum(1 for b in bib if b.get("kind", "fields") in BIB_KINDS)
+    print(f"REPORT {report_rel}")
     if data.get("uncited") is not None:
         print(uncited_line(data["uncited"]))
-    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={sum(1 for b in bib if b.get('kind', 'fields') in BIB_KINDS)}"
+    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={bib_problems}"
           + f" uncovered_rows={flagged}")
+    rel = cfg["audit_log"]
+    if rel:
+        why = append_log(root, rel, log_row(data["meta"], data["rows"], counts, flagged, data.get("uncited"),
+                                            bib_problems, today, report_rel))
+        print(f"WARN  audit log not written ({rel}): {why}" if why else f"LOG {rel}")
 
 
 def cmd_clean(args, root, cfg):

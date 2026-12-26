@@ -44,7 +44,7 @@ Ask the user to confirm the plan before step 3 if any row is a large edit (more 
 Rules:
 
 1. Use Edit on the tex files. Never rewrite a whole file. Never remove `\documentclass` or the preamble.
-2. Numbers come only from the results file. Do not add a number that is not there. Method details come only from the plan's Method section and the `sources.method` files.
+2. Numbers come only from the results file. Do not add a number that is not there. An edit that adds or changes a number writes or updates its `% [results: <id>]` tag (on the line or on a comment line directly above it). Never edit a results row. Method details come only from the plan's Method section and the `sources.method` files.
 3. Cite only keys in the bibs, as `% [@key, loc]`. Write a missing work as `% TODO cite: Author (Exact Title)`. Do not invent an entry.
 4. Do not fabricate results, and do not promise new experiments in the paper.
 5. Keep the limitations. If a weakness shows a real limit, state it in the paper.
@@ -89,7 +89,7 @@ Run from the project root:
 python "${CLAUDE_PLUGIN_ROOT}/scripts/check_citations.py"
 ```
 
-Report the result. Fix any FAIL your edits caused, except `TODO cite` markers, which FAIL on purpose. List those and point the user to `/add-papers`. Open-item WARN lines never fail the check: report them, fix any that this run caused, and list the markers the checker shows as `(no id)` for the user. List every `figures:` WARN that says a figure changed since the figure was made: the figure's script, data or results rows changed, so tell the user the figure may need rebuilding. Do not rebuild it or edit its manifest row.
+Report the result. Fix any FAIL your edits caused, except `TODO cite` markers, which FAIL on purpose. List those and point the user to `/add-papers`. Open-item WARN lines never fail the check: report them, fix any that this run caused, and list the markers the checker shows as `(no id)` for the user. List every `figures:` WARN that says a figure changed since the figure was made: the figure's script, data or results rows changed, so tell the user the figure may need rebuilding. Do not rebuild it or edit its manifest row. Report every `numbers:` WARN line (with `"numbers": true`): fix only the ones your own edits caused, by correcting the tag or the number you wrote. Never edit a results row, and never edit a tag or number that you did not touch, to clear one: show both values and tell the user which row and line to decide on.
 
 ## 7. Report and stop
 
