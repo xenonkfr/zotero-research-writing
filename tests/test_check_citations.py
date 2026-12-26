@@ -2547,6 +2547,38 @@ class NumbersCommandsAndComments(NumbersBase):
         self.assertNotIn("duplicate", out)
 
 
+class NumbersFractions(NumbersBase):
+    # (results value, tex line, whether the tag matches)
+    CASES = [("13/13", t, ok) for t, ok in (
+        ("13/13", True), ("12/13", False), ("13/12", False), ("13 runs of 12", False), ("13", False),
+        ("13 and 13", False), ("13 & 13", False),
+    )] + [("21/50", t, True) for t in (
+        "21/50", "$21/50$", "21 / 50", r"21\,/\,50", r"\frac{21}{50}", r"$\tfrac{21}{50}$", r"$\nicefrac{21}{50}$",
+        r"\dfrac{\mathbf{21}}{50}", r"$\mathbf{21}/50$", r"\textbf{21}/\textbf{50}", r"\textbf{21/50}",
+        r"\num{21}/\num{50}", "21 of 50", "21 out of 50", "21 of the 50 runs", "21~out of the 50",
+        r"We solve 21/50 (42\%).", "of 50 tasks, 21/50 pass",
+    )] + [("21/50", t, False) for t in (
+        "50/21", "$50/21$", r"\frac{50}{21}", "50 of 21", "21 and 50", "21 & 50", "21, 50", "21/49 of 50",
+        "21 runs out of 50", r"\frac{21}{49} 50", "21 50",
+    )] + [(v, "a 12/13, b 13/13, c 9/10 and d 10/10", ok) for v, ok in (
+        ("12/13", True), ("13/13", True), ("9/10", True), ("10/10", True), ("13/9", False), ("12/10", False),
+    )] + [
+        (r"$21/50$", "21 of 50", True), (r"\frac{21}{50}", "21/50", True), ("21/50 (42%)", r"21/50 (42\%)", True),
+        ("21/50 (42%)", r"42\%: 21 of 50", True), ("21/50 (42%)", r"50/21 (42\%)", False),
+        # other values with several numbers: each number as often as the value holds it, in any order
+        ("0.0 to 7.1", "from 7.1 down to 0.0", True), ("[0.1, 0.4]", "0.4 & 0.1", True),
+        (r"81.4 ± 0.3", r"$81.4 \pm 0.3$", True), ("[0.5, 0.5]", "between 0.5 and 0.5", True),
+        ("[0.5, 0.5]", "about 0.5", False), ("5 ± 5", r"$5 \pm 5$", True), ("5 ± 5", r"$5 \pm 4$", False),
+    ]
+
+    def test_tagged_lines(self):
+        for value, tex, ok in self.CASES:
+            with self.subTest(value=value, tex=tex):
+                res = f"| id | value |\n| - | - |\n| a | {value} |\n"
+                code, out = self.numbers(tex + " % [results: a]\n", results=res)
+                self.assertEqual(len(self.numwarns(out)), 0 if ok else 1, self.numwarns(out))
+
+
 class CommentedResultsRows(Tmp):
     """A row inside <!-- --> is never a live row, and a comment hides no live row, in both checks."""
 
@@ -2584,6 +2616,14 @@ class CommentedResultsRows(Tmp):
                 checker = load_checker()
                 rows = checker.results_rows(self.tmp, "results.md")[1]
                 self.assertEqual(rows, {"a": ["a", "1"], "x": ["5", "x"]})
+
+    def test_a_comment_in_a_live_row_stays_in_the_figures_cells(self):
+        # the figures stamp hashes the cells as written, as v0.6.0 did; the number check reads none of the comment
+        status, rows, warns, values = self.read(self.HEAD + "| x | 5 <!-- rerun --> |\n| y | 6 | <!-- n -->\n")
+        cells = load_checker().results_rows(self.tmp, "results.md")[1]
+        self.assertEqual(cells["x"], ["x", "5 <!-- rerun -->"])
+        self.assertEqual(cells["y"], ["y", "6", "<!-- n -->"])
+        self.assertEqual((values["x"], values["y"]), ("5", "6"))
 
     def test_a_table_that_is_only_commented_out_has_no_rows(self):
         status, rows, warns, values = self.read("Text\n<!--\n" + self.HEAD + "-->\n")
