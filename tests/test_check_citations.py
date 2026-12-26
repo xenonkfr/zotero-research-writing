@@ -2543,10 +2543,10 @@ class NumbersByteIdentity(Tmp):
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_same_as_the_previous_release_checker(self):
-        git = subprocess.run(["git", "show", "release/0.6.0:scripts/check_citations.py"], cwd=HERE,
+        git = subprocess.run(["git", "show", "v0.6.0:scripts/check_citations.py"], cwd=HERE,
                              capture_output=True)
         if git.returncode:
-            self.skipTest("release/0.6.0 is not available")
+            self.skipTest("the v0.6.0 tag is not available")
         prev = self.tmp / "prev_checker.py"
         prev.write_bytes(git.stdout)
         root = self.build()
