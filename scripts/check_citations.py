@@ -1140,6 +1140,12 @@ def results_tables(text, is_csv, skip_comments=False):
     return tables
 
 
+def has_table_line(text):
+    """Whether a Markdown file has a table line outside <!-- -->."""
+    live = re.sub(r"<!--.*?(?:-->|\Z)", "\n", text, flags=re.S)
+    return any(line.strip().startswith("|") for line in live.splitlines())
+
+
 def results_rows(root, rel):
     """(status, rows, warns): the rows of the results file at rel by their id column.
 
@@ -1215,7 +1221,8 @@ def results_values(root, rel):
     tables = results_tables(text, is_csv, skip_comments=True)
     if not tables:
         # a table that is only inside <!-- --> (the untouched template) is "no rows yet", not a missing table
-        out["status"] = "no rows" if not is_csv and results_tables(text, False) else "no id column"
+        only_commented = not is_csv and results_tables(text, False) and not has_table_line(text)
+        out["status"] = "no rows" if only_commented else "no id column"
         return out
     for t in tables:
         if "value" not in t["names"]:

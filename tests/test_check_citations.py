@@ -2173,6 +2173,13 @@ class NumbersListFixes(NumbersBase):
             res = f"| id | value |\n| - | - |\n| a | 1 |\n\n{start} `data/gone.csv`\n"
             self.assertEqual(self.numwarns(self.numbers("x\n", results=res)[1]), [], start)
 
+    def test_template_example_beside_a_live_table_without_an_id_column(self):
+        tpl = (HERE.parent / "templates" / "results.md").read_text(encoding="utf-8")
+        res = tpl + "\n| name | value |\n| - | - |\n| a | 1 |\n"
+        want = ["WARN  numbers: results.md has no table with an id column; numbers not checked"]
+        for tex in ("x 5\n", "x 5 % [results: a]\n"):
+            self.assertEqual(self.numwarns(self.numbers(tex, results=res)[1]), want, tex)
+
 
 class NumbersByteIdentity(Tmp):
     def build(self, **cfg):
