@@ -2306,6 +2306,81 @@ class NumbersListFixes(NumbersBase):
                              "1, 2, 3, 4, 5, 6, 82.1"])
 
 
+class NumbersUnreadPowers(NumbersBase):
+    UNREAD_LINE = "not compared: the line has a power of ten that could not be read"
+
+    def warns(self, value, text):
+        res = f"| id | value |\n| - | - |\n| a | {value} |\n"
+        return self.numwarns(self.numbers(f"{text} % [results: a]\n", results=res)[1])
+
+    def one_warn(self, value, text):
+        w = self.warns(value, text)
+        self.assertEqual(len(w), 1, (value, text, w))
+        return w[0]
+
+    def test_a_wrong_exponent_never_passes_silently(self):
+        cases = [(r"$10^{-5}$--$3\times10^{-3}$", r"$10^{-2}$--$3\times10^{-3}$"),
+                 (r"$p<10^{-5}$ ($n=5$)", r"$p<10^{-2}$ ($n=5$)"),
+                 (r"81.4 ($10^{-5}$)", r"81.4 ($10^{-4}$)")]
+        for left in (r"3.2_{0.1}", r"3.2^{\ddagger}", r"3.2\mathbin{\times}", r"3.2\text{ x }", r"3.2\cdotp",
+                     r"3.2\ast", "3.2X", r"3.2\%\times", "3.2~[0.1,0.4]\\times", r"3.2\mathbin{\pm}0.1\times",
+                     r"3.2\mathbin{\otimes}", r"3.2\mymul", "3.2 "):
+            tail = "10^{-5}$" if left.endswith(("\\times", "}", "cdotp", "ast", "X", "mymul", " ")) else r"\times10^{-5}$"
+            text = "$" + left + tail
+            cases.append((text, text.replace("-5}", "-4}")))
+        for value, tex in cases:
+            self.one_warn(value, tex)
+            self.one_warn("3.2" if value.startswith("$3.2") else value, tex)
+
+    def test_an_exponent_that_is_not_a_plain_integer(self):
+        for text in (r"$10^{-2.5}$", r"$10^{-k}$", r"$10^{n}$", "10^45", r"\SI{3.2}{10^5\metre}",
+                     r"$x^{10^{-3}}$", r"$\times 10^{-3}$ 10", "lr 1e-3x"):
+            self.assertIn(self.UNREAD_LINE, self.one_warn("10", text), text)
+
+    def test_an_unread_power_in_the_value_cell(self):
+        for value in (r"$3.2_{0.1}\times10^{-5}$", r"$10^{-k}$"):
+            w = self.one_warn(value, "3.2 and 0.1 and 10")
+            self.assertIn("has a power of ten that could not be read; not compared", w)
+
+    def test_a_mark_on_ten_is_not_a_power(self):
+        for text in (r"10$^{*}$", r"$10^{\circ}$", r"10\textsuperscript{th}", r"$10^{\dagger}$", r"10$^{\text{a,b}}$"):
+            self.assertEqual(self.warns("10", text), [], text)
+
+    def test_the_mismatch_warn_shows_the_powers(self):
+        self.assertTrue(self.one_warn("10", r"10$^{2}$").endswith("expects 10; the line has 10^2"))
+        self.assertTrue(self.one_warn("0.0001", r"$10^{-3}$").endswith("the line has 10^-3"))
+
+    def test_a_power_that_stands_alone_is_read(self):
+        for text in (r"rate $10^{-4}$", r"$\eta=10^{-4}$", r"$\approx 10^{-4}$", r"of 10$^{-4}$", r"$O(10^{-4})$",
+                     r"a & $10^{-4}$ \\", r"we use a $10^{-4}$ rate", r"$(10^{-4}, 10^{-4})$", r"$10^{\text{-4}}$",
+                     r"\multicolumn{2}{c}{$10^{-4}$}", r"$\lambda \in \{10^{-4}\}$", r"$10^{\,-4}$"):
+            self.assertEqual(self.warns("1e-4", text), [], text)
+
+    def test_forms_that_still_warned_on_a_correct_line(self):
+        for text in (r"$3.2~(0.1)\times10^{-5}$", r"$3.2\mathrm{e}{-5}$", r"$3.2\text{e}-5$",
+                     r"$3.2(1)\times10^{-5}$", r"$3.2_{(0.1)}\times10^{-5}$", r"$3.2\times10^{\text{-5}}$",
+                     r"$3.2\times10^{\mathrm{-5}}$", r"$3.2 \left(0.1\right) \times 10^{-5}$"):
+            self.assertEqual(self.warns("3.2e-5", text), [], text)
+            self.assertEqual(len(self.warns("3.2e-6", text)), 1, text)
+        for value in ("1.5e-3", "2.5e-3"):
+            self.assertEqual(self.warns(value, r"$1.5-2.5\times10^{-3}$"), [])
+
+    def test_a_range_whose_ends_may_differ_in_scale(self):
+        for value in ("100", "3e4", "100e4"):
+            self.assertEqual(self.warns(value, r"steps 100--$3\times10^{4}$"), [], value)
+        self.one_warn("1e3", r"steps 100--$3\times10^{4}$")
+        self.one_warn("0.1", r"$(0.1--3.2)\times10^{-5}$")
+
+    def test_a_range_cell_matches_the_same_text(self):
+        cell = r"$1$--$3\times10^{-5}$"
+        self.assertEqual(self.warns(cell, cell), [])
+        self.one_warn(cell, cell.replace("-5", "-4"))
+
+    def test_a_minus_after_a_percent_sign_in_math_stays_negative(self):
+        for s in (r"5\%$-3$", r"$5\%$$-3\%$"):
+            self.assertEqual(toks(s), ["5", "-3"], s)
+
+
 class NumbersReviewFixes(NumbersBase):
     def paths(self, command, files=None):
         res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{command}`\n"
