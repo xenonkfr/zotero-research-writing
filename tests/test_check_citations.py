@@ -2306,6 +2306,57 @@ class NumbersListFixes(NumbersBase):
                              "1, 2, 3, 4, 5, 6, 82.1"])
 
 
+class NumbersReviewFixes(NumbersBase):
+    def paths(self, command, files=None):
+        res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{command}`\n"
+        return self.numwarns(self.numbers("x\n", results=res, files=files)[1])
+
+    def test_every_value_of_an_option_follows_one_rule(self):
+        for args in ("--model facebook/opt-1.3b", "--model EleutherAI/pythia-1.4b", "--model microsoft/phi-1.5B",
+                     "--models org/a org/b", "--models facebook/opt-1.3b Qwen/Qwen2.5-7B org/c"):
+            self.assertEqual(self.paths(f"python code/make.py {args}"), [], args)
+        w = self.paths("python code/make.py --inputs org/a data/gone.csv code/gone/")
+        self.assertEqual(len(w), 2, w)
+
+    def linked(self):
+        """A project whose data/out is a link to a folder outside it."""
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        (out / "secret.csv").write_text("x\n", encoding="utf-8")
+        self.project({"data/in/a.csv": "x\n"})
+        link = self.tmp / "data" / "out"
+        try:
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(out), str(link))
+            else:
+                os.symlink(out, link, target_is_directory=True)
+        except (OSError, ImportError, AttributeError):
+            self.skipTest("cannot make a link")
+        self.addCleanup(lambda: os.rmdir(link) if os.name == "nt" else os.unlink(link))
+        return out
+
+    def test_a_wildcard_never_lists_a_folder_outside_the_project(self):
+        out = self.linked().resolve()
+        mod = load_checker()
+        real_scandir, listed = os.scandir, []
+
+        def spy(path="."):
+            listed.append(Path(path).resolve())
+            return real_scandir(path)
+
+        src = {"data": ["data"]}
+        with unittest.mock.patch.object(os, "scandir", spy):
+            for p in ("data/out/*.csv", "data/o*/secret.csv", "data/*/*.csv", "data/**/*.csv", "data/**"):
+                mod.source_problem(self.tmp, p, src)
+        self.assertTrue(listed)
+        self.assertFalse([p for p in listed if p == out or out in p.parents], listed)
+        self.assertIn("outside the project", mod.source_problem(self.tmp, "data/out/*.csv", src))
+        self.assertIn("outside the project", mod.source_problem(self.tmp, "data/o*/secret.csv", src))
+        self.assertIsNone(mod.source_problem(self.tmp, "data/*/*.csv", src))
+        self.assertIsNone(mod.source_problem(self.tmp, "data/**/*.csv", src))
+
+
 class NumbersByteIdentity(Tmp):
     def build(self, **cfg):
         root = self.tmp / "p"

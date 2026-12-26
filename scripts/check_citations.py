@@ -167,7 +167,7 @@ exit code does not change, also with "strict"; any other value of "numbers" is a
 import argparse
 import bisect
 import csv
-import glob
+import fnmatch
 import hashlib
 import itertools
 import json
@@ -1538,6 +1538,8 @@ def figures_report(root, rel, figures, results_rel):
 
 
 SOURCE_MAX_MATCHES = 1000
+SOURCE_MAX_LISTED = 20000  # folder entries looked at for one wildcard
+SOURCE_OPTION_EXT = re.compile(r"\.[A-Za-z][A-Za-z0-9]*$")
 SOURCE_EXT = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$")
 
 
@@ -1558,9 +1560,11 @@ def source_paths(root, spans):
 
     A span with a space is one path when that file is in the project (data/run 1.csv); otherwise it
     is read as a command, and its words are checked one by one, leaving out options and words
-    without a "/" or a file extension (python3.11 and 0.001 have none). The word after an option
-    may be its value (--model org/name), so it is kept only when it has an extension, is in the
-    project, or can only be a path (rooted, "./", "../", or ending in "/")."""
+    without a "/" or a file extension (python3.11 and 0.001 have none). Any word after an option
+    may be one of its values (--models org/a org/b): the one right after it is left out unless
+    it has a "/", and a later one with a "/" is kept only when it has an extension that starts
+    with a letter (not opt-1.3b), is in the project, or can only be a path (rooted, "./", "../",
+    or ending in "/")."""
     out = []
     for span in spans:
         span = span.strip()
@@ -1569,16 +1573,18 @@ def source_paths(root, spans):
             out.append(whole)
             continue
         words = span.split()
+        options = False
         for i, tok in enumerate(words):
             if tok.startswith("-") or "://" in tok:
+                options = options or tok.startswith("-")
                 continue
             sep = "/" in tok or "\\" in tok
-            if i > 0 and words[i - 1].startswith("-"):
-                if not sep:
-                    continue  # an option's value
+            if i > 0 and words[i - 1].startswith("-") and not sep:
+                continue  # an option's value
+            if options and sep:
                 path = tok.replace("\\", "/")
                 clear = fig_rooted(path) or path.startswith(("./", "../")) or path.endswith("/")
-                if not (clear or SOURCE_EXT.search(tok) or source_exists(root, path)):
+                if not (clear or SOURCE_OPTION_EXT.search(tok) or source_exists(root, path)):
                     continue  # an option's value with a slash, such as a model name
             if not sep and not SOURCE_EXT.search(tok):
                 continue
@@ -1604,17 +1610,65 @@ def under_sources(path, sources):
 
 
 def source_matches(root, pattern):
-    """The paths, relative to the root, that a wildcard Source path matches inside the project."""
+    """(the paths, relative to the root, that a wildcard Source path matches, whether the pattern
+    led out of the project, whether the listing was cut short).
+
+    A folder is resolved before it is listed, so nothing outside the project is ever listed.
+    "**" stands for any number of folders; names starting with "." need a "." in the pattern."""
     base = root.resolve()
-    found = glob.iglob(os.path.join(glob.escape(str(base)), pattern), recursive=True)
-    out = []
-    for name in itertools.islice(found, SOURCE_MAX_MATCHES):
+    out, left, budget = [], False, SOURCE_MAX_LISTED
+
+    def inside(rel):
+        nonlocal left
         try:
-            Path(name).resolve().relative_to(base)
+            (base / rel).resolve().relative_to(base)
+            return True
         except ValueError:
-            continue  # a link that leaves the project
-        out.append(Path(os.path.relpath(name, base)).as_posix())
-    return out
+            left = True
+            return False
+
+    def entries(rel, part):
+        nonlocal budget
+        if budget <= 0 or not (base / rel).is_dir():
+            return
+        with os.scandir(base / rel) as found:
+            for e in found:
+                budget -= 1
+                if budget < 0:
+                    return
+                if not e.name.startswith(".") or part.startswith("."):
+                    yield e.name
+
+    frontier = [""]
+    for part in pattern.split("/"):
+        nxt, seen = [], set()
+        if part == "**":
+            stack = list(reversed(frontier))
+            while stack and len(nxt) < SOURCE_MAX_MATCHES:
+                rel = stack.pop()
+                if not inside(rel):
+                    continue
+                real = (base / rel).resolve()
+                if real in seen:
+                    continue
+                seen.add(real)
+                nxt.append(rel)
+                stack.extend(posixpath.join(rel, n) for n in entries(rel, part) if (base / rel / n).is_dir())
+        else:
+            wild = any(c in part for c in "*?[")
+            for rel in frontier:
+                if not inside(rel):
+                    continue
+                if wild:
+                    nxt.extend(posixpath.join(rel, n) for n in entries(rel, part) if fnmatch.fnmatch(n, part))
+                elif inside(posixpath.join(rel, part)) and (base / rel / part).exists():
+                    nxt.append(posixpath.join(rel, part))
+        frontier = nxt[:SOURCE_MAX_MATCHES]
+    if pattern.split("/")[-1] == "**":
+        out = [f for f in frontier if f]
+    else:
+        out = [f for f in frontier if inside(f)]
+    return out, left, budget < 0
 
 
 def source_problem(root, path, sources):
@@ -1631,7 +1685,11 @@ def source_problem(root, path, sources):
             pattern = posixpath.normpath(path)
             if pattern.split("/")[0] == "..":
                 return f"Source path {shown} is outside the project"
-            matches = source_matches(root, pattern)
+            matches, left, cut = source_matches(root, pattern)
+            if not matches and left:
+                return f"Source path {shown} is outside the project"
+            if not matches and cut:
+                return f"Source path {shown} could not be checked"
         else:
             real = (root / path).resolve()
             try:
