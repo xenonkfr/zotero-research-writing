@@ -29,7 +29,9 @@ verify  Reads a JSON file of offered quotes and checks each quote against the ca
         up to 3 pieces of the cited sentence the quote does not cover, each kept only if its
         words (3 or more; LaTeX commands, cites and math ignored) are a run of whole words of
         the sentence, and shown as the sentence's own words. The list form
-        [{"row": ..., "quote": ..., "uncovered": [...]}] is accepted too.
+        [{"row": ..., "quote": ..., "uncovered": [...]}] is accepted too. A top-level "unread" list
+        names the rows whose agent did not read the whole paper: a rejected quote is noted as such,
+        and a row without a quote is "not checked".
 report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
 clean   Deletes audits/.cache/.
 
@@ -74,6 +76,7 @@ NOT_FOUND = "no supporting quote found"
 NO_TEXT = "no source text"
 UNREADABLE = "unreadable text"
 NOT_CHECKED = "not checked"
+UNREAD_NOTE = "the agent did not read the whole paper, so check it by hand"
 NOT_CHECKED_NOTE = ("no usable answer was recorded for this row: run /audit-citations again or check it "
                     "by hand")
 
@@ -909,6 +912,14 @@ def parse_reply(value):
     return None, [], False
 
 
+def has_answer(value):
+    """Whether a row's reply holds a readable answer (a quote or null), whatever its
+    "uncovered" field holds."""
+    if value is None or isinstance(value, str):
+        return True
+    return isinstance(value, dict) and "quote" in value and isinstance(value["quote"], (str, type(None)))
+
+
 def _word_keys(text):
     """(tokens, [(key, token index)]) for stripped text; a key ignores case, layout and the
     punctuation around a word. Tokens that are only punctuation get no key."""
@@ -951,15 +962,17 @@ def check_uncovered(sentence, pieces, key=None):
     return kept, not_in, other
 
 
-def check_quotes(rows, status, quotes, cache):
+def check_quotes(rows, status, quotes, cache, unread=()):
     results, texts = {}, {}
     for r in rows:
         st = status.get(r["key"], {"status": "not fetched"})
-        q, pieces, well_formed = parse_reply(quotes.get(r["id"]))
+        value = quotes.get(r["id"])
+        q, pieces, _ = parse_reply(value)
+        partly = r["id"] in unread
         res = {"quote": q or None, "note": ""}
         if st["status"] != "ok":
             res["result"] = f"{NO_TEXT} ({st['status']})"
-        elif r["id"] not in quotes or (not q and not well_formed):
+        elif r["id"] not in quotes or (not q and (partly or not has_answer(value))):
             res["result"] = NOT_CHECKED
             res["note"] = NOT_CHECKED_NOTE
         elif not q and st.get("truncated"):
@@ -981,6 +994,8 @@ def check_quotes(rows, status, quotes, cache):
             else:
                 res["result"] = NOT_FOUND
                 res["note"] = "the offered quote is not in the source"
+            if partly and res["result"] != FOUND:
+                res["note"] += "; " + UNREAD_NOTE
         if res["result"] == FOUND and pieces and r.get("sentence"):
             kept, not_in, other = check_uncovered(r["sentence"], pieces, r.get("key"))
             if kept:
@@ -1705,19 +1720,21 @@ def cmd_verify(args, root, cfg):
                 for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
         raise Stop('quotes file must be a JSON object {"<row id>": "quote", null or {"quote": ..., "uncovered": [...]}}')
+    unread = data.pop("unread") if isinstance(data.get("unread"), list) else []
     known = {r["id"] for r in rows}
     data = {str(k): v for k, v in data.items()}
     unknown = sorted(k for k in data if k not in known)
-    results = check_quotes(rows, status, data, root / "audits" / ".cache")
+    results = check_quotes(rows, status, data, root / "audits" / ".cache", {str(x) for x in unread})
     save_json(root, "verify.json", results)
     for w in unknown[:UNKNOWN_SHOWN]:  # ids come from the agent's reply: capped and escaped
         print(f"WARN  quote for unknown row {ascii(w[:ROW_ID_CAP])}{'...' if len(w) > ROW_ID_CAP else ''} ignored")
     if len(unknown) > UNKNOWN_SHOWN:
         print(f"WARN  quotes for {len(unknown) - UNKNOWN_SHOWN} more unknown rows ignored")
     for r in rows:
-        q, _, ok = parse_reply(data.get(r["id"]))
+        value = data.get(r["id"])
+        ok = parse_reply(value)[2]
         if not ok:
-            what = ("its list of uncovered pieces was ignored" if q
+            what = ("its list of uncovered pieces was ignored" if has_answer(value)
                     else "no answer could be read from it, so the row is reported as not checked")
             print(f"WARN  reply for row {r['id']} is malformed (want a quote, null or {{\"quote\": ..., \"uncovered\": [...]}}); "
                   + what)

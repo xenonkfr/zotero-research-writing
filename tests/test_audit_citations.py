@@ -858,6 +858,15 @@ class Uncovered(unittest.TestCase):
         self.assertFalse(ac.parse_reply({"text": "q"})[2])
         self.assertFalse(ac.parse_reply({"quote": 5})[2])
 
+    def test_null_with_a_malformed_uncovered_is_an_answer(self):
+        for uncovered in ("cut cost by 50%", 5, {"a": 1}):
+            for quote in (None, ""):
+                r = self.check({"quote": quote, "uncovered": uncovered})
+                self.assertEqual(r["result"], ac.NOT_FOUND, (quote, uncovered))
+        trunc = {"status": "ok", "truncated": True, "pages": "1 of 2"}
+        r = self.check({"quote": None, "uncovered": "x"}, status=trunc)
+        self.assertTrue(r["result"].startswith("no source text (truncated"), r)
+
     def test_row_without_sentence_ignores_pieces(self):
         r = self.check({"quote": self.QUOTE, "uncovered": ["cut cost by 50%"]}, sentence=None)
         self.assertEqual(r["result"], ac.FOUND)
@@ -925,6 +934,36 @@ class UncoveredReport(Project):
         out, _ = self.pipeline(quotes)
         self.assertIn("uncovered_rows=1", out)
         self.assertIn("WARN  reply for row r2 is malformed", out)
+
+    def test_malformed_uncovered_on_a_null_warns_without_saying_not_checked(self):
+        out, _ = self.pipeline({"r1": {"quote": None, "uncovered": "a string"}})
+        warn = next(l for l in out.splitlines() if l.startswith("WARN  reply for row r1"))
+        self.assertIn("its list of uncovered pieces was ignored", warn)
+        self.assertNotIn("not checked", warn)
+
+    def test_rejected_quote_from_a_partly_read_paper_says_so(self):
+        out, _ = self.pipeline({
+            "r1": "a paraphrase of the paper that is not in its text",
+            "r2": "too short",
+            "r3": "another paraphrase that the paper never says anywhere",
+            "r4": None,
+            "unread": ["r1", "r2", "r4", "r99"],
+        })
+        self.assertNotIn("unknown row 'unread'", out)
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        for rid in ("r1", "r2"):
+            self.assertEqual(v[rid]["result"], ac.NOT_FOUND, rid)
+            self.assertIn(ac.UNREAD_NOTE, v[rid]["note"], rid)
+        self.assertNotIn(ac.UNREAD_NOTE, v["r3"]["note"])
+        self.assertEqual(v["r4"]["result"], ac.NOT_CHECKED)  # no quote from a part is no answer
+        text = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        block = text.split("### r1 ")[1].split("### ")[0]
+        self.assertIn("the agent did not read the whole paper", block)
+
+    def test_found_quote_from_a_partly_read_paper_is_found(self):
+        self.pipeline({"r1": self.QUOTES["r1"]["quote"], "unread": ["r1"]})
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        self.assertEqual((v["r1"]["result"], v["r1"]["note"]), (ac.FOUND, ""))
 
     def test_list_item_without_quote_is_not_checked(self):
         out, _ = self.pipeline([{"row": "r1"}, {"row": "r2", "quote": None}])

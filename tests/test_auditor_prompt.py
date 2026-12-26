@@ -64,6 +64,8 @@ class AuditorPrompt(unittest.TestCase):
         self.assertIn("leave out that reply's rows whose value is `null`", skill)
         self.assertIn("`not checked`", skill)
         self.assertIn("in any JSON object of a reply, not only the last one you chose", skill)
+        self.assertIn('top-level `"unread"` list', skill)
+        self.assertIn("did not read the whole paper", skill)
 
 
 class LongEval(unittest.TestCase):
