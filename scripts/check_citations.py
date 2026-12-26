@@ -128,15 +128,25 @@ exit code does not change, also with "strict"; any other value of "numbers" is a
     block (a blank line ends the block). Each tagged row's value must appear among the
     numbers on the covered line, as text: 81.40 does not match 81.4. A tag that covers
     no line, names an id that is not in the results file, or names a row whose value
-    holds no number is a WARN.
+    holds no number is a WARN; a mismatch WARN quotes the line's first 20 numbers.
+  - Scientific notation (3.2e-5, \\num{3.2e-5}, 3.2\\times10^{-5}, 3.2\\cdot10^{-5}, a
+    unicode x or superscript, an exponent shared by (a \\pm b)) is read on both sides and
+    compared by sign, value and written digits: 3.2e-5 matches 0.32e-4 and 0.000032, not
+    3.2e-4 or 3.20e-5. A power of ten alone (10^{-4}) is compared with a tagged row
+    but is not listed or counted as an untagged number.
   - The results file is a Markdown table (or a CSV) with id and value columns, in any
-    order. One WARN for a table with an id column but no value column, a duplicate id and
+    order. A file whose only table is inside <!-- --> (the untouched template) has no
+    rows yet: no WARN until a tag exists. One WARN for a table with an id column but no value
+    column, a duplicate id and
     an empty value. A results file that is unset, outside the project, a folder, not
     UTF-8, over 64 MiB or without an id column is one WARN; a missing file adds nothing
     to the existing "results: ... not found" WARN. Numbers are still counted.
   - Numbers are read from the code text of the tex: siunitx \\num, \\SI and \\qty, "{,}",
     thousands commas, \\% \\\\ \\pm \\times and \\, \\; \\! ~ (all separators) and minus
-    signs are normalised, then each number is a token. A token touching a letter, "_" or "^"
+    signs are normalised, then each number is a token. A dash after a percent sign is a range.
+    A superscript \\pm deviation keeps both numbers; +a / -b error bars and marks such as
+    ^{*} or _{\\pm 0.3} are dropped and the main value stays. A math symbol may touch its
+    number (\\approx81.4). Any other token touching a letter, "_" or "^"
     (H100, GPT-4, x_1), with two dots (3.13.1) or followed by a TeX length unit or a
     length macro (3pt, 0.5\\linewidth) is skipped. The preamble, verbatim, Verbatim,
     lstlisting, minted and comment environments, and the arguments of \\cite and \\ref
@@ -201,11 +211,37 @@ FIG_MAX_ENTRIES = 200
 FIG_MAX_FILE = 64 * 1024 * 1024
 FIG_MAX_TOTAL = 256 * 1024 * 1024
 NUM_TAG = re.compile(r"\[\s*results\s*:\s*([^\]]*)\]", re.I)
-NUM_SIUNITX = re.compile(r"\\(?:SI|qty)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}")
-NUM_NUM = re.compile(r"\\num\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
-NUM_SEP = re.compile(r"\\%|\\\\|\\pm(?![A-Za-z])|\\times(?![A-Za-z])|\\[,;!]|~")
+_ARG = r"\{((?:[^{}]|\{[^{}]*\})*)\}"  # one {..} argument, which may hold {..} one level deep
+NUM_SIUNITX = re.compile(r"\\(?:SI|qty)\s*(?:\[[^\]]*\])?\s*" + _ARG + r"\s*(?:\[[^\]]*\])?\s*\{[^}]*\}")
+NUM_NUM = re.compile(r"\\num\s*(?:\[[^\]]*\])?\s*" + _ARG)
+# Separators, and math symbols that take no argument: TeX ends their name at a digit (\approx81.4).
+NUM_SEP = re.compile(
+    r"\\%|\\\\|\\[,;!]|~|\\(?:pm|mp|times|cdot|div|approx|sim|simeq|cong|equiv|propto|le|leq|leqslant|ge|geq|geqslant"
+    r"|ll|gg|lesssim|gtrsim|ne|neq|to|rightarrow|leftarrow|Rightarrow|mapsto|uparrow|downarrow)(?![A-Za-z])")
 NUM_MINUS = re.compile("(?<![0-9A-Za-z])(?:\\$-\\$|\\$\\\\text\\{-\\}\\$|\u2212|\u2013|--)(?=\\d)")
-NUM_TOKEN = re.compile(r"(-)?(?:(\d{1,3}(?:,\d{3})+(?!\d)|\d+)(\.\d+)?|(\.\d+))")
+# A dash after a percent sign joins the two ends of a range (81.4\%--82.3\%); it is not a minus sign.
+NUM_RANGE = re.compile("(\\d(?:\\s|~|\\$|\\\\[,;!]|[{}])*\\\\?%(?:\\$|[{}])*)(?:-+|\u2013|\u2014)(?=\\$?\\.?\\d)")
+# The last group but one is a power of ten (see NUM_BARE); the last is an e-notation exponent (3.2e-5).
+NUM_TOKEN = re.compile("(-)?(?:\x00(-?\\d+)|(?:(\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(\\.\\d+)?|(\\.\\d+))"
+                       "(?:[eE]([+\\-\u2212]?\\d{1,4})(?![A-Za-z0-9_]))?)")
+# Scientific notation written as a product (3.2\times10^{-5}) or as a power of ten alone (10^{-5}).
+_N = r"(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?|\.\d+"
+_GAP = (r"(?:\s|~|\$|[{}()\[\]]|\\[,;:!> ]|\^\*|[\^_]\s*\{\s*(?:\\pm(?![A-Za-z])|\*|\\dagger)[^{}]*\}"
+        r"|\\(?:q?quad|ensuremath|mathrm|mathbf|boldsymbol|bm|text|textbf|left|right|[Bb]igg?[lr]?)(?![A-Za-z]))*")
+_SIGN = ("((?:\\$\\s*)?(?:\\\\(?:text|mathrm)\\s*\\{\\s*[-+]\\s*\\}|\\{\\s*[-+\u2212]\\s*\\}|[-+\u2212\u2013])"
+         "(?:\\s*\\$)?)")
+_SP = r"(?:\s|\\[,;!])*"
+_TEN = (r"10\s*\}?\s*\$?\s*(?:\^\s*(?:\{" + _SP + _SIGN + "?" + _SP + r"(\d{1,4})" + _SP + r"\}|" + _SIGN +
+        r"(\d{1,4})|(\d)(?!\d))|\\textsuperscript\s*\{\s*" + _SIGN + r"?\s*(\d{1,4})\s*\})")
+NUM_PRODUCT = re.compile(
+    r"(?<![\d.])(?<!\d,)(?<![\^_])(?<![\^_]\{)(" + _N + r")(?:(" + _GAP + "(?:\\\\pm(?![A-Za-z])|\u00b1|--|\u2013)" +
+    _GAP + r")(" + _N + r"))?" + _GAP +
+    # "x" and "*" count only in front of a power of ten, as typed in a results cell (3.2 x 10^-5)
+    "(?:\\\\times(?![A-Za-z])|\\\\cdot(?![A-Za-z])|[\u00d7\u00b7\u22c5]|[x*](?=\\s*10\\s*\\^))" + _GAP + _TEN)
+NUM_BARE = re.compile(r"(?<![\d.,A-Za-z_^])(?<![\^_]\{)(?:\{\s*)?" + _TEN)
+NUM_SUPER = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b"
+NUM_UNICODE_POWER = re.compile("(?<![\\d.])10([\u207a\u207b]?[" + NUM_SUPER[:10] + "]+)")
+NUM_SHOWN = 20  # numbers of a line quoted in a mismatch WARN
 NUM_VERSION = re.compile(r"\d+(?:\.\d+){2,}")
 NUM_LENGTHS = ("\\linewidth", "\\textwidth", "\\columnwidth", "\\textheight", "\\baselineskip")
 NUM_CMD = re.compile(r"\\(?:([A-Za-z]+)(\*?)|(.))")
@@ -378,23 +414,78 @@ def comment_locs(texts):
     return {k for t in texts for c in CITE.finditer(t) for k, loc in cite_keys(c.group(1)) if loc}
 
 
-_B = r"\{\s*[+]\s*\d[\d.,]*\s*\}"
-_C = r"\{\s*(?:-|\u2212|\$-\$)\s*\d[\d.,]*\s*\}"
+_UNIT = r"(?:\s|~|\\[,;!]|\\?%)*"
+_V = _UNIT + r"(?:\d[\d.,]*|\.\d+)" + _UNIT
+_B = r"\{\s*(?:\+|\$\+\$)\s*" + _V + r"\}"
+_C = "\\{\\s*(?:-|\u2212|\\$-\\$|\\\\(?:text|mathrm)\\s*\\{-\\}|\\{-\\})\\s*" + _V + "\\}"
 NUM_ASYM = re.compile(r"\^\s*" + _B + r"\s*_\s*" + _C + "|_\\s*" + _C + r"\s*\^\s*" + _B)
+# A superscript that holds a deviation (81.4^{\pm0.3}) is read like 81.4\pm0.3.
+NUM_DEV = re.compile("\\^\\s*\\{\\s*(?:\\$\\s*)?(?:\\\\(?:scriptstyle|scriptscriptstyle)\\s*)?(?:\\\\pm(?![A-Za-z])|\u00b1)"
+                     "((?:[^{}]|\\{[^{}]*\\})*)\\}")
 NUM_MARK = re.compile(r"\^\s*(?:\{[^{}\d]*\}|\*|\\[A-Za-z]+)|_\s*\{(?=[^{}]*[^{}\d\s])[^{}]*\}")
 
 
-def number_tokens(text):
+def exponent(sign, digits):
+    """A sign as written in tex and the digits of an exponent, as an int."""
+    negative = any(c in (sign or "") for c in "-\u2212\u2013")
+    return -int(digits) if negative else int(digits)
+
+
+def power_of(groups):
+    """The exponent from the groups of _TEN (three ways to write it, one of which matched)."""
+    s1, d1, s2, d2, d3, s4, d4 = groups
+    if d1 is not None:
+        return exponent(s1, d1)
+    if d2 is not None:
+        return exponent(s2, d2)
+    return int(d3) if d3 is not None else exponent(s4, d4)
+
+
+def product_text(m):
+    """(3.2 \\pm 0.1) \\times 10^{-5} as "3.2e-5 0.1e-5": each number carries the exponent."""
+    k = power_of(m.groups()[3:])
+    out = f"{m.group(1)}e{k}"
+    if m.group(3):
+        out += f" {m.group(3)}e{k}"
+    nxt = m.string[m.end():m.end() + 1]
+    return out + (" " if nxt.isalnum() else "")
+
+
+def siunitx_text(m):
+    """The number argument of \\num, \\SI or \\qty, with its exponent put on each of its numbers."""
+    arg = m.group(1).replace("+-", "\\pm ").replace("{,}", ",")
+    arg = re.sub("(^\\s*|[\\d.)]\\s*)[eEdD]\\s*(?=[+\\-\u2212]?\\s*\\d)", r"\1e", arg)
+    e = re.fullmatch("(.*?)e\\s*([+\\-\u2212]?)\\s*(\\d{1,4})\\s*", arg, re.S)
+    if not e:
+        return f" {arg} "
+    k = exponent(e.group(2), e.group(3))
+    mantissa = e.group(1)
+    if not re.search(r"\d", mantissa):
+        return f" {mantissa.strip()}1e{k} "  # \num{e-5} prints 10^{-5}
+    # (1) in 3.2(1) counts units of the last digit, so it takes no exponent
+    return " " + re.sub(r"(\(\d+\))|(" + _N + ")", lambda n: n.group(1) or f"{n.group(2)}e{k}", mantissa) + " "
+
+
+def number_tokens(text, powers=False):
     """The numbers in a piece of tex (or a results cell) as normalised strings, in order.
 
     The same steps are used for tex and for value cells, so numbers compare as text and are
-    never rounded: 81.4 and 81.40 differ, 4,096 and 4096 are the same."""
-    t = NUM_SIUNITX.sub(r" \1 ", text)
-    t = NUM_NUM.sub(r" \1 ", t)
-    t = t.replace("{,}", ",")
+    never rounded: 81.4 and 81.40 differ, 4,096 and 4096 are the same. Scientific notation
+    in any form becomes "3.2e-5" (see same_number). powers: also read a power of ten that
+    stands alone, as "10^-5"."""
+    t = NUM_UNICODE_POWER.sub(
+        lambda m: "10^{" + m.group(1).translate(str.maketrans(NUM_SUPER, "0123456789+-")) + "}", text)
+    t = NUM_SIUNITX.sub(siunitx_text, t)
+    t = NUM_NUM.sub(siunitx_text, t)
+    t = t.replace("{,}", ",").replace("\x00", " ")
     t = re.sub(r"(?<=\d)\\,(?=\d)", "", t)
-    t = NUM_SEP.sub(" ", t)
     t = NUM_ASYM.sub(" ", t)  # 81.4^{+0.3}_{-0.2}: the main value stays, both bounds go
+    t = NUM_DEV.sub(r" \\pm \1 ", t)
+    t = NUM_PRODUCT.sub(product_text, t)
+    if powers:
+        t = NUM_BARE.sub(lambda m: f"\x00{power_of(m.groups())} ", t)
+    t = NUM_RANGE.sub(r"\1 ", t)
+    t = NUM_SEP.sub(" ", t)
     t = NUM_MINUS.sub("-", t)
     t = t.replace("$", " ")
     t = NUM_MARK.sub(" ", t)
@@ -406,6 +497,10 @@ def number_tokens(text):
             continue
         if m.group(1) and s and (t[s - 1].isalnum() or t[s - 1] in "-_."):
             s += 1  # a hyphen inside a word or range, not a minus sign
+        sign = "-" if m.group(1) and s == m.start() else ""
+        if m.group(2) is not None:
+            out.append(f"{sign}10^{int(m.group(2))}")
+            continue
         prev = t[s - 1] if s else ""
         nxt = t[e] if e < len(t) else ""
         if prev.isalpha() or (prev and prev in "_^") or t[:s].endswith(("_{", "^{")):
@@ -414,9 +509,61 @@ def number_tokens(text):
             continue  # GPT-4
         if nxt.isalpha() or (nxt and nxt in "_^") or any(t.startswith(x, e) for x in NUM_LENGTHS):
             continue
-        digits = m.group(2).replace(",", "") + (m.group(3) or "") if m.group(2) else m.group(4)
-        out.append(("-" if m.group(1) and s == m.start() else "") + digits)
+        digits = m.group(3).replace(",", "") + (m.group(4) or "") if m.group(3) else m.group(5)
+        if m.group(6):
+            digits += f"e{exponent(m.group(6), m.group(6).lstrip('+-' + chr(0x2212)))}"
+        out.append(sign + digits)
     return out
+
+
+def value_tokens(cell):
+    """The numbers of a results value cell; a cell that is only a power of ten has that number."""
+    return number_tokens(cell) or number_tokens(cell, powers=True)
+
+
+def line_tokens(text):
+    """(the numbers of a tex line, the same with each power of ten that stands alone)."""
+    return number_tokens(text), number_tokens(text, powers=True)
+
+
+def number_parts(token):
+    """(negative, significant digits, exponent of the first one, how the digits are exact).
+
+    "exact": as written (3.2, 3.20e-5). "integer": 300000 does not say how many of its zeros
+    count. "power": 10^5 states no digits."""
+    negative = token.startswith("-")
+    body = token[1:] if negative else token
+    if body.startswith("10^"):
+        return negative, "1", int(body[3:]), "power"
+    mantissa, _, power = body.partition("e")
+    whole, dot, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    first = len(whole) - 1 - (len(whole + fraction) - len(digits)) + int(power or 0)
+    kind = "exact" if dot or power else "integer"
+    return (negative, digits, first, kind) if digits else (negative, "0", 0, kind)
+
+
+def same_number(a, b):
+    """Whether two tokens are the same number.
+
+    Plain numbers compare as text (81.4 and 81.40 differ). When one is in scientific notation,
+    sign, value and written digits must agree: 3.2e-5, 0.32e-4 and 0.000032 are the same,
+    3.20e-5 is not."""
+    if a == b:
+        return True
+    if not any("e" in x or "^" in x for x in (a, b)):
+        return False
+    (na, da, ea, ka), (nb, db, eb, kb) = number_parts(a), number_parts(b)
+    if (na, ea) != (nb, eb) or da.rstrip("0") != db.rstrip("0"):
+        return False
+    if "power" in (ka, kb) or da == db:
+        return True
+    # an integer may hold as many zeros as it shows: 3.20e5 is 320000, 1.50e1 is not 15
+    return (ka == "integer" and len(db) <= len(da)) or (kb == "integer" and len(da) <= len(db))
+
+
+def has_number(token, pool):
+    return token in pool or any(same_number(token, x) for x in pool)
 
 
 def tex_close(line, j):
@@ -510,9 +657,9 @@ def collect_numbers(rel, raw, code, comments, in_pre, state):
         if in_pre(n) or not text.strip():
             continue
         readable.add(n)
-        toks = number_tokens(strip_skipped(text))
-        if toks:
-            state["num_lines"].append({"file": rel, "line": n, "tokens": toks})
+        toks, with_powers = line_tokens(strip_skipped(text))
+        if with_powers:
+            state["num_lines"].append({"file": rel, "line": n, "tokens": toks, "with_powers": with_powers})
     for n, com in sorted(comments.items()):
         for tm in NUM_TAG.finditer(com):
             if code[n - 1].strip():
@@ -1240,7 +1387,7 @@ def results_values(root, rel):
                 out["dups"].append((rid, out["values"][rid]["line"], n))
                 continue
             cell = cells[vcol] if vcol < len(cells) else ""
-            out["values"][rid] = {"value": cell, "tokens": number_tokens(cell), "line": n}
+            out["values"][rid] = {"value": cell, "tokens": value_tokens(cell), "line": n}
             if not cell.strip():
                 out["warns"].append(f"numbers: {shown}:{n}: row {safe(rid)} has an empty value")
     if not is_csv:
@@ -1534,7 +1681,7 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
         if f"figures: {shown}: duplicate row id {safe(rid)} (the first one is used)" not in fig_warns:
             row_warns.append(f"numbers: {shown}:{n}: duplicate row id {safe(rid)} (first on line {first})")
     warns.extend(sorted(row_warns, key=lambda w: int(re.search(r":(\d+):", w[len("numbers:"):]).group(1))))
-    on_line = {(l["file"], l["line"]): l["tokens"] for l in num_lines}
+    on_line = {(l["file"], l["line"]): l for l in num_lines}
     tagged = {}  # (file, line) -> the value tokens of the rows tagged on it
     bad = 0
     for t in num_tags:
@@ -1553,12 +1700,15 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
         elif not row["tokens"]:
             warns.append(f'{where} tag names {safe(t["id"])}, whose value "{safe(row["value"])}" holds no number')
         else:
-            toks = on_line.get((t["file"], t["covers"]), [])
+            line = on_line.get((t["file"], t["covers"]), {})
+            pool = line.get("with_powers", [])
             tagged.setdefault((t["file"], t["covers"]), set()).update(row["tokens"])
-            if all(x in toks for x in row["tokens"]):
+            if all(has_number(x, pool) for x in row["tokens"]):
                 entry["ok"] = True
             else:
-                shown_toks = ", ".join(safe(x) for x in toks[:5]) + (", ..." if len(toks) > 5 else "")
+                scientific = any("e" in x or "^" in x for x in row["tokens"])
+                toks = pool if scientific else line.get("tokens", [])
+                shown_toks = ", ".join(safe(x) for x in toks[:NUM_SHOWN]) + (", ..." if len(toks) > NUM_SHOWN else "")
                 warns.append(f"{where} tag {safe(t['id'])} expects {safe(row['value'])}; the line has "
                              f"{shown_toks or 'no numbers'}")
         if not entry["ok"]:
@@ -1568,8 +1718,9 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
     n_match = n_none = 0
     for l in num_lines:
         tg = tagged.get((l["file"], l["line"]), set())
-        match = [x for x in l["tokens"] if x not in tg and x in known]
-        none = [x for x in l["tokens"] if x not in tg and x not in known]
+        rest = [x for x in l["tokens"] if not has_number(x, tg)]
+        match = [x for x in rest if has_number(x, known)]
+        none = [x for x in rest if not has_number(x, known)]
         n_match += len(match)
         n_none += len(none)
         if match:
