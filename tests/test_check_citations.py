@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 NEW = HERE.parent / "scripts" / "check_citations.py"
 OLD = HERE / "fixtures" / "check_citations_v010.py"
 FIX = HERE / "fixtures"
+sys.path.insert(0, str(NEW.parent))
 
 BIB = "@article{a, title={A}}\n@article{b, title={B}}\n@article{c, title={C}}\n"
 
