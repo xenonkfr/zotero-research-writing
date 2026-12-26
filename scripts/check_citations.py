@@ -170,6 +170,7 @@ exit code does not change, also with "strict"; any other value of "numbers" is a
 """
 import argparse
 import bisect
+import collections
 import csv
 import fnmatch
 import hashlib
@@ -282,6 +283,7 @@ NUM_SPACED_E = re.compile("(\\d)(?:\\s|~|\\\\[,;!])+[eE](?=[-+\u2212]\\d)")
 NUM_WRAPPED = re.compile("(?<![\\d.])(10\\s*\\}?\\s*\\$?\\s*\\^\\s*\\{\\s*)" + _FONT + "\\{\\s*([-+\u2212]?\\s*\\d*)\\s*\\}")
 NUM_SUPER = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b"
 NUM_UNICODE_POWER = re.compile("(?<![\\d.])10([\u207a\u207b]?[" + NUM_SUPER[:10] + "]+)")
+NUM_FRAC = re.compile(r"\\(?:[tdcs]?frac|nicefrac)\s*(?:\[[^\]]*\])?\s*\{(?:\s|\{|\\[A-Za-z]+)*$")
 NUM_SHOWN = 20  # numbers of a line quoted in a mismatch WARN
 NUM_VERSION = re.compile(r"\d+(?:\.\d+){2,}")
 NUM_LENGTHS = ("\\linewidth", "\\textwidth", "\\columnwidth", "\\textheight", "\\baselineskip")
@@ -289,8 +291,10 @@ NUM_CMD = re.compile(r"\\(?:([A-Za-z]+)(\*?)|(.))")
 NUM_SKIP_ALL = frozenset((
     "label", "includegraphics", "input", "include", "usepackage", "documentclass", "begin", "end", "url",
     "hspace", "vspace", "setlength", "addtolength", "setcounter", "addtocounter", "resizebox", "scalebox",
-    "rule", "cline", "cmidrule"))
-NUM_SKIP_FIRST = frozenset(("href", "multicolumn", "multirow"))
+    "rule", "cline", "cmidrule", "rowcolors", "definecolor"))
+# the first argument is not printed: a link, a column count or a colour
+NUM_SKIP_FIRST = frozenset(("href", "multicolumn", "multirow", "cellcolor", "rowcolor", "columncolor", "color",
+                            "colorbox", "textcolor"))
 NUM_VERBATIM = re.compile(r"\\begin\s*\{(verbatim\*?|Verbatim\*?|lstlisting|minted|comment)\}")
 NUM_BEGIN_DOC = re.compile(r"\\begin\s*\{document\}")
 NUM_END_DOC = re.compile(r"\\end\s*\{document\}")
@@ -551,14 +555,25 @@ def siunitx_text(m):
     return " " + re.sub(r"(\(\d+\))|(" + _N + ")", lambda n: n.group(1) or f"{n.group(2)}e{k:+d}", mantissa) + f" {unit}"
 
 
-def read_numbers(text, both=False):
+def is_fraction(before, gap, words):
+    """Whether two neighbouring numbers are a fraction: before is the text up to the first one,
+    gap the text between them. words: "21 of 50" and "21 out of the 50" count too."""
+    gap = re.sub(r"\\[A-Za-z]+(?=\s*\{)|[\x01\x02]|\\[,;:!> ]", " ", gap)
+    if NUM_FRAC.search(before) and re.fullmatch(r"\s*\}[\s}]*\{[\s{]*", gap):
+        return True
+    between = " ".join(re.sub(r"[{}]", " ", gap).split())
+    return re.fullmatch(r"\\?/|(?:out )?of(?: the)?" if words else r"\\?/", between) is not None
+
+
+def read_numbers(text, both=False, fractions=None, words=False):
     """(the numbers in a piece of tex or a results cell, whether a power of ten was not read,
     the numbers that no unread power can belong to).
 
     The numbers are normalised strings in order, a power of ten that stands alone as "10^-5".
     The same steps are used for tex and for value cells, so numbers compare as text and are
     never rounded: 81.4 and 81.40 differ, 4,096 and 4096 are the same. Scientific notation
-    becomes "3.2e-5" (see same_number). both: see product_text."""
+    becomes "3.2e-5" (see same_number). both: see product_text. A list given as fractions
+    gets the (a, b) of each fraction a/b; words: see is_fraction."""
     t = NUM_UNICODE_POWER.sub(
         lambda m: "10^{" + m.group(1).translate(str.maketrans(NUM_SUPER, "0123456789+-")) + "}", text)
     t = NUM_ALONE.sub(" ", t)
@@ -602,8 +617,13 @@ def read_numbers(text, both=False):
     blocked = [m.span() for m in NUM_VERSION.finditer(t)]
     doubted = [m.span() for m in re.finditer("\x01[^\x02]*\x02", t)]
     out, sure = [], []
+    last = None  # where the number kept last starts and ends
 
-    def keep(token, at):
+    def keep(token, at, end):
+        nonlocal last
+        if fractions is not None and last and is_fraction(t[max(0, last[0] - 60):last[0]], t[last[1]:at], words):
+            fractions.append((out[-1], token))
+        last = (at, end)
         out.append(token)
         if not any(a <= at < b for a, b in doubted):
             sure.append(token)
@@ -616,7 +636,7 @@ def read_numbers(text, both=False):
             s += 1  # a hyphen inside a word or range, not a minus sign
         sign = "-" if m.group(1) and s == m.start() else ""
         if m.group(2) is not None:
-            keep(f"{sign}10^{int(m.group(2))}", s)
+            keep(f"{sign}10^{int(m.group(2))}", s, e)
             continue
         prev = t[s - 1] if s else ""
         nxt = t[e] if e < len(t) else ""
@@ -627,7 +647,7 @@ def read_numbers(text, both=False):
         digits = m.group(3).replace(",", "") + (m.group(4) or "") if m.group(3) else m.group(5)
         if m.group(6):
             digits += f"e{exponent(m.group(6), m.group(6).lstrip('+-' + chr(0x2212)))}"
-        keep(sign + digits, s)
+        keep(sign + digits, s, e)
     return out, unread, sure
 
 
@@ -641,10 +661,10 @@ def value_tokens(cell):
     return read_numbers(cell)[0]
 
 
-def line_tokens(text):
+def line_tokens(text, fractions=None):
     """(the numbers of a tex line to list, those a tag may match, whether a power of ten was not read,
     those no unread power can belong to)."""
-    pool, unread, sure = read_numbers(text, both=True)
+    pool, unread, sure = read_numbers(text, both=True, fractions=fractions, words=True)
     return number_tokens(text), pool, unread, sure
 
 
@@ -686,6 +706,15 @@ def same_number(a, b):
 
 def has_number(token, pool):
     return token in pool or any(same_number(token, x) for x in pool)
+
+
+def holds_value(cell, tokens, numbers, fractions):
+    """Whether a line's numbers hold a results value: each of its numbers as often as the value
+    does, in any order, and each of its fractions a/b as a then b."""
+    needed = []
+    read_numbers(cell, fractions=needed)
+    return (all(sum(same_number(x, y) for y in numbers) >= n for x, n in collections.Counter(tokens).items())
+            and all(any(same_number(a, c) and same_number(b, d) for c, d in fractions) for a, b in needed))
 
 
 def tex_close(line, j):
@@ -779,10 +808,11 @@ def collect_numbers(rel, raw, code, comments, in_pre, state):
         if in_pre(n) or not text.strip():
             continue
         readable.add(n)
-        toks, pool, unread, sure = line_tokens(strip_skipped(text))
+        fractions = []
+        toks, pool, unread, sure = line_tokens(strip_skipped(text), fractions)
         if pool or unread:
-            state["num_lines"].append(
-                {"file": rel, "line": n, "tokens": toks, "pool": pool, "unread": unread, "sure": sure})
+            state["num_lines"].append({"file": rel, "line": n, "tokens": toks, "pool": pool, "unread": unread,
+                                       "sure": sure, "fractions": fractions})
     for n, com in sorted(comments.items()):
         for tm in NUM_TAG.finditer(com):
             if code[n - 1].strip():
@@ -1363,12 +1393,13 @@ def results_text(path):
     return text
 
 
-def results_tables(text, is_csv, skip_comments=False):
+def results_tables(text, is_csv, skip_comments=False, as_written=False):
     """The tables of a results file that have an id column.
 
     Each is {"names": lowercased header names, "col": index of id, "line": header line number,
     "rows": [(line number, cells)]}. A CSV has one table; a Markdown file one per table.
-    skip_comments: lines inside <!-- --> of a Markdown file are not read (they stay numbered)."""
+    skip_comments: lines inside <!-- --> of a Markdown file are not read (they stay numbered).
+    as_written: a live row that starts its line keeps the comments in its cells."""
     tables = []
     if is_csv:
         lines = text.splitlines()
@@ -1384,17 +1415,21 @@ def results_tables(text, is_csv, skip_comments=False):
                                "rows": [(n, [c.strip() for c in r]) for n, r in data[1:] if r]})
         return tables
     cur = None
-    in_comment = False
+    comment_open = False  # followed also when comments are read
+    after_comment = None  # the number of rows cur had when a comment line was last passed
     for n, line in enumerate(text.splitlines(), 1):
+        bare = line[line.index("-->") + 3:] if comment_open and "-->" in line else "" if comment_open else line
+        bare = re.sub(r"<!--.*?-->", " ", bare)
+        written = None if comment_open or not line.strip().startswith("|") else line
+        hidden = comment_open or "<!--" in line
+        comment_open = "<!--" in bare or (comment_open and "-->" not in line)
         if skip_comments:
-            if in_comment:
-                in_comment = "-->" not in line
-                line = line[line.index("-->") + 3:] if not in_comment else ""
-            line = re.sub(r"<!--.*?-->", " ", line)
-            if "<!--" in line:
-                in_comment = True
-                line = line[:line.index("<!--")]
+            line = bare.split("<!--")[0]
         if not line.strip().startswith("|"):
+            # a line that is only a comment does not end the table
+            if hidden and not bare.split("<!--")[0].strip() and cur is not None:
+                after_comment = len(cur["rows"])
+                continue
             cur = None
             continue
         cells = cb_cells(line)
@@ -1403,10 +1438,20 @@ def results_tables(text, is_csv, skip_comments=False):
             if "id" in names:
                 cur = {"names": names, "col": names.index("id"), "line": n, "rows": []}
                 tables.append(cur)
+                after_comment = None
             continue
         if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
+            if after_comment is None or len(cur["rows"]) != after_comment + 1:
+                continue
+            # the first row after a comment has a separator under it: it heads a new table
+            n, cells = cur["rows"].pop()
+            names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+            cur = {"names": names, "col": names.index("id"), "line": n, "rows": []} if "id" in names else None
+            if cur:
+                tables.append(cur)
+            after_comment = None
             continue
-        cur["rows"].append((n, cells))
+        cur["rows"].append((n, cb_cells(written) if as_written and written else cells))
     return tables
 
 
@@ -1414,6 +1459,11 @@ def has_table_line(text):
     """Whether a Markdown file has a table line outside <!-- -->."""
     live = re.sub(r"<!--.*?(?:-->|\Z)", "\n", text, flags=re.S)
     return any(line.strip().startswith("|") for line in live.splitlines())
+
+
+def only_commented_table(text, is_csv):
+    """Whether a Markdown file's only table lines are inside <!-- -->, one of them with an id column."""
+    return bool(not is_csv and results_tables(text, False) and not has_table_line(text))
 
 
 def results_rows(root, rel):
@@ -1435,8 +1485,10 @@ def results_rows(root, rel):
     text = results_text(path)
     if text is None:
         return "not a file", {}, []
-    tables = [(t["col"], [cells for _, cells in t["rows"]]) for t in results_tables(text, path.suffix.lower() == ".csv")]
-    if not tables:
+    is_csv = path.suffix.lower() == ".csv"
+    tables = [(t["col"], [cells for _, cells in t["rows"]])
+              for t in results_tables(text, is_csv, skip_comments=True, as_written=True)]
+    if not tables and not only_commented_table(text, is_csv):
         return "no id column", {}, []
     rows, warns, seen = {}, [], set()
     for col, body in tables:
@@ -1491,8 +1543,7 @@ def results_values(root, rel):
     tables = results_tables(text, is_csv, skip_comments=True)
     if not tables:
         # a table that is only inside <!-- --> (the untouched template) is "no rows yet", not a missing table
-        only_commented = not is_csv and results_tables(text, False) and not has_table_line(text)
-        out["status"] = "no rows" if only_commented else "no id column"
+        out["status"] = "no rows" if only_commented_table(text, is_csv) else "no id column"
         return out
     for t in tables:
         if "value" not in t["names"]:
@@ -1888,7 +1939,7 @@ def numbers_report(root, rel, sources, num_lines, num_tags, fig_warns):
             toks = line.get("pool", [])
             tagged.setdefault((t["file"], t["covers"]), set()).update(row["tokens"])
             sure = line.get("sure", [])
-            if all(has_number(x, sure) for x in row["tokens"]):
+            if holds_value(row["value"], row["tokens"], sure, line.get("fractions", [])):
                 entry["ok"] = True
             elif line.get("unread") and any(
                     "e" in x or "^" in x or (has_number(x, toks) and not has_number(x, sure)) for x in row["tokens"]):

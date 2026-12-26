@@ -2504,6 +2504,132 @@ class NumbersEveryReportedForm(NumbersBase):
                     self.assertIn("not compared", warns[0])
 
 
+class NumbersCommandsAndComments(NumbersBase):
+    # (results value, tex line, whether the tag matches)
+    CASES = (
+        # a sign or range written inside the command is read right
+        ("-0.52", r"\textbf{-0.52}", True), ("-0.52", r"$\mathbf{-0.52}$", True),
+        ("82.3", r"\textbf{81.4--82.3}", True), ("81.4", r"\textbf{81.4--82.3}", True),
+        # an argument that is not printed holds no number
+        ("20", r"\cellcolor{gray!20}25 & a", False), ("25", r"\cellcolor{gray!20}25 & a", True),
+        ("20", r"\textcolor{blue!20}{25}", False), ("25", r"\textcolor{blue!20}{25}", True),
+        ("0.9", r"\cellcolor[gray]{0.9}81.4", False), ("81.4", r"\cellcolor[gray]{0.9}81.4", True),
+        ("10", r"\rowcolor{gray!10} 81.4", False), ("10", r"\columncolor{gray!10} 81.4", False),
+        ("40", r"{\color{red!40} 81.4}", False), ("30", r"\colorbox{red!30}{81.4}", False),
+        ("2", r"\raisebox{2pt}{81.4}", False), ("3", r"\parbox[t]{3cm}{81.4}", False),
+        ("10", r"\rowcolors{2}{gray!10}{white} 81.4", False), ("81.4", r"\colorbox{red!30}{81.4}", True),
+    )
+
+    def test_tagged_lines(self):
+        for value, tex, ok in self.CASES:
+            with self.subTest(value=value, tex=tex):
+                res = f"| id | value |\n| - | - |\n| a | {value} |\n"
+                code, out = self.numbers(tex + " % [results: a]\n", results=res)
+                self.assertEqual(len(self.numwarns(out)), 0 if ok else 1, self.numwarns(out))
+
+    def test_a_commented_row_does_not_end_the_table(self):
+        head = "| id | value |\n| - | - |\n| a | 1 |\n"
+        for middle in ("<!-- | b | 2 | -->\n", "<!--\n| b | 2 |\n\n-->\n", "  <!-- note --> <!-- two -->\n"):
+            with self.subTest(middle=middle):
+                code, out = self.numbers("5 words % [results: x]\n", results=head + middle + "| x | 5 |\n")
+                self.assertEqual(self.numwarns(out), [])
+                code, out = self.numbers("2 words % [results: b]\n", results=head + middle + "| x | 5 |\n")
+                self.assertIn("tag names b, which is not in", self.numwarns(out)[0])
+        # a blank line still ends it, and a new header after a comment starts its own table
+        code, out = self.numbers("5 words % [results: x]\n", results=head + "\n<!-- c -->\n| x | 5 |\n")
+        self.assertEqual(len(self.numwarns(out)), 1)
+        other = head + "<!-- second -->\n| value | id |\n| - | - |\n| 5 | x |\n"
+        code, out = self.numbers("5 words % [results: x]\n", results=other)
+        self.assertEqual(self.numwarns(out), [])
+        other = head + "<!-- second -->\n| setting | n |\n| - | - |\n| a | 7 |\n"
+        code, out = self.numbers("1 word % [results: a]\n", results=other)
+        self.assertEqual(self.numwarns(out), [])
+        self.assertNotIn("duplicate", out)
+
+
+class NumbersFractions(NumbersBase):
+    # (results value, tex line, whether the tag matches)
+    CASES = [("13/13", t, ok) for t, ok in (
+        ("13/13", True), ("12/13", False), ("13/12", False), ("13 runs of 12", False), ("13", False),
+        ("13 and 13", False), ("13 & 13", False),
+    )] + [("21/50", t, True) for t in (
+        "21/50", "$21/50$", "21 / 50", r"21\,/\,50", r"\frac{21}{50}", r"$\tfrac{21}{50}$", r"$\nicefrac{21}{50}$",
+        r"\dfrac{\mathbf{21}}{50}", r"$\mathbf{21}/50$", r"\textbf{21}/\textbf{50}", r"\textbf{21/50}",
+        r"\num{21}/\num{50}", "21 of 50", "21 out of 50", "21 of the 50 runs", "21~out of the 50",
+        r"We solve 21/50 (42\%).", "of 50 tasks, 21/50 pass",
+    )] + [("21/50", t, False) for t in (
+        "50/21", "$50/21$", r"\frac{50}{21}", "50 of 21", "21 and 50", "21 & 50", "21, 50", "21/49 of 50",
+        "21 runs out of 50", r"\frac{21}{49} 50", "21 50",
+    )] + [(v, "a 12/13, b 13/13, c 9/10 and d 10/10", ok) for v, ok in (
+        ("12/13", True), ("13/13", True), ("9/10", True), ("10/10", True), ("13/9", False), ("12/10", False),
+    )] + [
+        (r"$21/50$", "21 of 50", True), (r"\frac{21}{50}", "21/50", True), ("21/50 (42%)", r"21/50 (42\%)", True),
+        ("21/50 (42%)", r"42\%: 21 of 50", True), ("21/50 (42%)", r"50/21 (42\%)", False),
+        # other values with several numbers: each number as often as the value holds it, in any order
+        ("0.0 to 7.1", "from 7.1 down to 0.0", True), ("[0.1, 0.4]", "0.4 & 0.1", True),
+        (r"81.4 ± 0.3", r"$81.4 \pm 0.3$", True), ("[0.5, 0.5]", "between 0.5 and 0.5", True),
+        ("[0.5, 0.5]", "about 0.5", False), ("5 ± 5", r"$5 \pm 5$", True), ("5 ± 5", r"$5 \pm 4$", False),
+    ]
+
+    def test_tagged_lines(self):
+        for value, tex, ok in self.CASES:
+            with self.subTest(value=value, tex=tex):
+                res = f"| id | value |\n| - | - |\n| a | {value} |\n"
+                code, out = self.numbers(tex + " % [results: a]\n", results=res)
+                self.assertEqual(len(self.numwarns(out)), 0 if ok else 1, self.numwarns(out))
+
+
+class CommentedResultsRows(Tmp):
+    """A row inside <!-- --> is never a live row, and a comment hides no live row, in both checks."""
+
+    HEAD = "| id | value |\n| - | - |\n| a | 1 |\n"
+
+    def read(self, text):
+        (self.tmp / "results.md").write_text(text, encoding="utf-8")
+        checker = load_checker()
+        status, rows, warns = checker.results_rows(self.tmp, "results.md")
+        values = checker.results_values(self.tmp, "results.md")["values"]
+        return status, {k: v[1] for k, v in rows.items()}, warns, {k: v["value"] for k, v in values.items()}
+
+    def test_comments_inside_and_between_tables(self):
+        cases = {
+            "commented row above the live one": "<!--\n| x | 4 |\n-->\n| x | 5 |\n",
+            "commented row below the live one": "| x | 5 |\n<!--\n| x | 4 |\n-->\n",
+            "one-line comment": "<!-- | x | 4 | -->\n| x | 5 |\n",
+            "a blank line in the comment": "<!--\n| x | 4 |\n\n-->\n| x | 5 |\n",
+            "opens on a row": "| b | 2 | <!--\n| x | 4 |\n-->\n| x | 5 |\n",
+            "closes on a row": "<!--\n| x | 4 |\n--> | x | 5 |\n",
+            "closes and opens again": "<!--\n| x | 4 |\n--> | x | 5 | <!--\n| c | 3 |\n-->\n",
+        }
+        for name, rest in cases.items():
+            with self.subTest(name):
+                status, rows, warns, values = self.read(self.HEAD + rest)
+                self.assertEqual((status, warns, rows["x"], values["x"]), ("ok", [], "5", "5"))
+                self.assertNotIn("c", rows)
+                self.assertEqual(rows, values)
+
+    def test_a_comment_between_two_tables(self):
+        second = "| value | id |\n| - | - |\n| 5 | x |\n"
+        for comment in ("<!-- second -->\n", "<!--\n| 4 | x |\n-->\n", "<!--\n\n-->\n"):
+            with self.subTest(comment):
+                (self.tmp / "results.md").write_text(self.HEAD + comment + second, encoding="utf-8")
+                checker = load_checker()
+                rows = checker.results_rows(self.tmp, "results.md")[1]
+                self.assertEqual(rows, {"a": ["a", "1"], "x": ["5", "x"]})
+
+    def test_a_comment_in_a_live_row_stays_in_the_figures_cells(self):
+        # the figures stamp hashes the cells as written, as v0.6.0 did; the number check reads none of the comment
+        status, rows, warns, values = self.read(self.HEAD + "| x | 5 <!-- rerun --> |\n| y | 6 | <!-- n -->\n")
+        cells = load_checker().results_rows(self.tmp, "results.md")[1]
+        self.assertEqual(cells["x"], ["x", "5 <!-- rerun -->"])
+        self.assertEqual(cells["y"], ["y", "6", "<!-- n -->"])
+        self.assertEqual((values["x"], values["y"]), ("5", "6"))
+
+    def test_a_table_that_is_only_commented_out_has_no_rows(self):
+        status, rows, warns, values = self.read("Text\n<!--\n" + self.HEAD + "-->\n")
+        self.assertEqual((status, rows, warns, values), ("ok", {}, [], {}))
+
+
 class NumbersByteIdentity(Tmp):
     def build(self, **cfg):
         root = self.tmp / "p"
@@ -2543,10 +2669,10 @@ class NumbersByteIdentity(Tmp):
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_same_as_the_previous_release_checker(self):
-        git = subprocess.run(["git", "show", "release/0.6.0:scripts/check_citations.py"], cwd=HERE,
+        git = subprocess.run(["git", "show", "v0.6.0:scripts/check_citations.py"], cwd=HERE,
                              capture_output=True)
         if git.returncode:
-            self.skipTest("release/0.6.0 is not available")
+            self.skipTest("the v0.6.0 tag is not available")
         prev = self.tmp / "prev_checker.py"
         prev.write_bytes(git.stdout)
         root = self.build()

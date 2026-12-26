@@ -96,8 +96,9 @@ For an existing `CLAUDE.md` that step 2 does not append to: one that already men
 
 The template names the default paths. Before you show or append the section, make its lines match the project's `research.config.json`:
 
-- Where `plan`, `docs`, `bibs` or `open_items` holds another path than the template's line, write the configured path instead. Name each bib file where it is (for example `refs.bib` in the root), and keep `bib_verification_log.md` at its own path.
+- Where `plan`, `docs`, `bibs`, `open_items` or `audit.log` holds another path than the template's line, write the configured path instead. Name each bib file where it is (for example `refs.bib` in the root), and keep `bib_verification_log.md` at its own path.
 - Drop `open-items.md` when `open_items` is `""` or `false`.
+- Drop `audits-log.md` when `audit.log` is `false`.
 - Change paths only. Keep the descriptions.
 
 ## Bind mode (`/research-init bind [collection name]`)
