@@ -889,7 +889,7 @@ def fetch_dir(keys, folder, cache):
     status = {}
     for k in keys:
         p = folder / f"{k}.txt"
-        if p.resolve().parent != folder.resolve() or not p.is_file():
+        if network_path(k) or p.resolve().parent != folder.resolve() or not p.is_file():
             status[k] = {"status": "no text file"}
             continue
         text = p.read_text(encoding="utf-8")
@@ -1049,7 +1049,8 @@ def check_quotes(rows, status, quotes, cache, unread=(), unsure=False):
             res["result"] = NOT_FOUND
         else:
             if r["key"] not in texts:
-                texts[r["key"]] = normalise((cache / st["file"]).read_text(encoding="utf-8"))
+                # named from the key, not from fetch.json: a project may come with its own cache folder
+                texts[r["key"]] = normalise((cache / key_file(r["key"])).read_text(encoding="utf-8"))
             if len(q.split()) < MIN_QUOTE_WORDS:
                 res["result"] = NOT_FOUND
                 res["note"] = f"the offered quote has fewer than {MIN_QUOTE_WORDS} words"
