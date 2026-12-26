@@ -153,7 +153,7 @@ A paper project's config, filled in:
 }
 ```
 
-**The method has two homes** because some people keep it in the plan and some in separate notes. Use either or both. The writing commands state only what those files state. Where the paper needs a detail they lack, the command leaves `% TODO method: ...` and tells you.
+**The method has two homes** because some people keep it in the plan and some in separate notes. Use either or both. An empty section 5 is fine when `sources.method` lists the method files; you can add "Method: see notes/method.md" in section 5 as a pointer. List files, not folders, in `sources.method`. A .docx cannot be read, so convert it to Markdown or PDF; a mock review names any listed file it could not read in its header. The writing commands state only what those files state. Where the paper needs a detail they lack, the command leaves `% TODO method: ...` and tells you.
 
 **The results file is yours to fill.** One row per number, each with a stable `id`:
 
