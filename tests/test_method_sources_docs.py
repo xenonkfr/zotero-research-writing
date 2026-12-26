@@ -24,18 +24,29 @@ class MethodSourcesDocs(unittest.TestCase):
         t = self.skill()
         self.assertIn("blank lines and HTML comments", t)
         self.assertIn("`## 5.`", t)
-        self.assertIn("not a weakness", t)
+        self.assertIn('or its title does not contain "Method" (any case) and another `##` title does, '
+                      'use the first `##` heading whose title contains "Method"', t)
+        self.assertIn("That is not a weakness and not a question", t)
+
+    def test_ac1_rules_cover_every_state_without_method_text(self):
+        t = self.skill()
+        states = "If section 5 is empty, `not found` or `no plan` and "
+        self.assertIn(states + "at least one `sources.method` file was read, the method lives in those files.", t)
+        self.assertIn(states + "no `sources.method` file was read, say once in the header", t)
 
     def test_ac2_unreadable_files(self):
         t = self.skill()
         self.assertIn("not read", t)
         self.assertIn(".docx", t)
-        self.assertIn("not in sources.method", t)
+        self.assertIn('do not read it; name it under `not read` with the reason "not in sources.method"', t)
+        self.assertIn("name it under `not read` with its reason (`missing`, `folder` or `format`)", t)
         self.assertIn("Report it only in the header", t)
 
     def test_ac3_item_2_kept_and_both_empty(self):
         t = self.skill()
-        self.assertIn("Quote any step the paper states that they do not.", t)
+        self.assertIn("\n2. The method as the paper describes it against the method sources. "
+                      "Quote any step the paper states that they do not.\n", t)
+        self.assertIn("every method step the paper states is a step with no source", t)
         self.assertIn("no method source was read", t)
 
     def test_ac4_rubric(self):
