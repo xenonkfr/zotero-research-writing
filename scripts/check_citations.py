@@ -144,9 +144,11 @@ exit code does not change, also with "strict"; any other value of "numbers" is a
   - Untagged numbers are only listed and counted: the check cannot prove an untagged
     number is right. A number equal to a value token of some results row is counted; the
     others are listed as INFO, one line per tex line (at most 200).
-  - Each file named on a "Source:" line of the results file (backticked spans, split on
-    spaces; options, URLs and words without a path are dropped) must exist and lie under
-    some "sources" entry (data, code, method, analysis; an http(s) entry is ignored). A
+  - Each file named on a "Source:" line of the results file (also bold, or a list item)
+    must exist and lie under some "sources" entry. Each backticked span that names a file
+    with a space is one path; otherwise it is split on spaces, and options, URLs, words
+    without a path and an option's value are dropped. A wildcard path needs a match.
+    "sources" entries are data, code, method, analysis; an http(s) one is ignored. A
     rooted, drive or UNC path or one that resolves outside the project is a WARN and is
     never touched on disk. Source files are only checked for existence, never opened.
   - Limits: the scan is line-based, numbers inside \\iffalse still count, numbers in
@@ -155,6 +157,7 @@ exit code does not change, also with "strict"; any other value of "numbers" is a
 import argparse
 import bisect
 import csv
+import glob
 import hashlib
 import itertools
 import json
@@ -214,7 +217,7 @@ NUM_SKIP_FIRST = frozenset(("href", "multicolumn", "multirow"))
 NUM_VERBATIM = re.compile(r"\\begin\s*\{(verbatim\*?|Verbatim\*?|lstlisting|minted|comment)\}")
 NUM_BEGIN_DOC = re.compile(r"\\begin\s*\{document\}")
 NUM_END_DOC = re.compile(r"\\end\s*\{document\}")
-NUM_SOURCE = re.compile(r"^\s*(?:\*\*|__)?Source\s*:")
+NUM_SOURCE = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\*\*|__|\*|_)?Source\s*(?:\*\*|__|\*|_)?\s*:")
 NUM_MAX_LISTED = 200
 
 
@@ -1380,6 +1383,7 @@ def figures_report(root, rel, figures, results_rel):
     return warns, lines, data
 
 
+SOURCE_MAX_MATCHES = 1000
 SOURCE_EXT = re.compile(r"\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$")
 
 
@@ -1399,8 +1403,10 @@ def source_paths(root, spans):
     """The file paths named in the backticked spans of a Source line.
 
     A span with a space is one path when that file is in the project (data/run 1.csv); otherwise it
-    is read as a command, and its words are checked one by one, leaving out options, an option's
-    value, and words whose last dot part is only digits (python3.11, 0.001)."""
+    is read as a command, and its words are checked one by one, leaving out options and words
+    without a "/" or a file extension (python3.11 and 0.001 have none). The word after an option
+    may be its value (--model org/name), so it is kept only when it has an extension, is in the
+    project, or can only be a path (rooted, "./", "../", or ending in "/")."""
     out = []
     for span in spans:
         span = span.strip()
@@ -1413,8 +1419,13 @@ def source_paths(root, spans):
             if tok.startswith("-") or "://" in tok:
                 continue
             sep = "/" in tok or "\\" in tok
-            if i > 0 and words[i - 1].startswith("-") and not sep:
-                continue  # an option's value
+            if i > 0 and words[i - 1].startswith("-"):
+                if not sep:
+                    continue  # an option's value
+                path = tok.replace("\\", "/")
+                clear = fig_rooted(path) or path.startswith(("./", "../")) or path.endswith("/")
+                if not (clear or SOURCE_EXT.search(tok) or source_exists(root, path)):
+                    continue  # an option's value with a slash, such as a model name
             if not sep and not SOURCE_EXT.search(tok):
                 continue
             if i == 0 and len(words) > 1 and not sep and re.match(r"(?:python|py|node|bash|sh|Rscript|julia)", tok):
@@ -1423,36 +1434,63 @@ def source_paths(root, spans):
     return out
 
 
-def source_problem(root, path, sources):
-    """The WARN text for one Source path, or None when it is fine.
-
-    A rooted, drive or UNC path is never touched on disk; a path that is not found gets no
-    sources-folder check."""
-    shown = safe(path)
-    if fig_rooted(path):
-        return f"Source path {shown} is outside the project"
-    try:
-        real = (root / path).resolve()
-        real.relative_to(root.resolve())
-    except ValueError:
-        return f"Source path {shown} is outside the project"
-    except (OSError, RuntimeError):
-        return f"Source path {shown} could not be checked"
-    try:
-        if not real.exists():
-            return f"Source path {shown} not found"
-    except OSError:
-        return f"Source path {shown} could not be checked"
+def under_sources(path, sources):
+    """Whether a path inside the project lies under some local sources entry."""
     key = fig_key(fig_path(path))
     for entries in sources.values():
         for e in entries:
             if e.strip().lower().startswith(("http://", "https://")):
                 continue
             if e.strip().replace("\\", "/") in (".", "./"):
-                return None  # the project root covers every path
+                return True  # the project root covers every path
             ek = fig_key(fig_path(e))
             if ek and (ek == "." or key == ek or key.startswith(ek + "/")):
-                return None
+                return True
+    return False
+
+
+def source_matches(root, pattern):
+    """The paths, relative to the root, that a wildcard Source path matches inside the project."""
+    base = root.resolve()
+    found = glob.iglob(os.path.join(glob.escape(str(base)), pattern), recursive=True)
+    out = []
+    for name in itertools.islice(found, SOURCE_MAX_MATCHES):
+        try:
+            Path(name).resolve().relative_to(base)
+        except ValueError:
+            continue  # a link that leaves the project
+        out.append(Path(os.path.relpath(name, base)).as_posix())
+    return out
+
+
+def source_problem(root, path, sources):
+    """The WARN text for one Source path, or None when it is fine.
+
+    A rooted, drive or UNC path is never touched on disk; a path that is not found gets no
+    sources-folder check. A path with * ? or [ that names no file itself is a wildcard: it
+    needs a match, and every match must lie under a sources folder."""
+    shown = safe(path)
+    if fig_rooted(path):
+        return f"Source path {shown} is outside the project"
+    try:
+        if any(c in path for c in "*?[") and not source_exists(root, path):
+            pattern = posixpath.normpath(path)
+            if pattern.split("/")[0] == "..":
+                return f"Source path {shown} is outside the project"
+            matches = source_matches(root, pattern)
+        else:
+            real = (root / path).resolve()
+            try:
+                real.relative_to(root.resolve())
+            except ValueError:
+                return f"Source path {shown} is outside the project"
+            matches = [path] if real.exists() else []
+    except (OSError, RuntimeError, ValueError):
+        return f"Source path {shown} could not be checked"
+    if not matches:
+        return f"Source path {shown} not found"
+    if all(under_sources(m, sources) for m in matches):
+        return None
     return f"Source path {shown} is not under a sources folder (data, analysis, code or method)"
 
 

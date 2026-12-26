@@ -2132,6 +2132,48 @@ class NumbersFixes(NumbersBase):
         self.assertEqual(self.numwarns(out), [])
 
 
+class NumbersListFixes(NumbersBase):
+    def paths(self, command, files=None):
+        res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{command}`\n"
+        return self.numwarns(self.numbers("x\n", results=res, files=files)[1])
+
+    def test_an_option_value_with_a_slash_is_not_a_path(self):
+        for arg in ("--model meta-llama/Llama-3-8B", "--model Qwen/Qwen2.5-7B", "--split train/test",
+                    "-m org/name", "--tag a/b/c"):
+            self.assertEqual(self.paths(f"python code/make.py {arg}"), [], arg)
+
+    def test_a_path_after_an_option_is_still_checked(self):
+        for arg in ("--config code/gone.yaml", "-u code/gone.py", "--out data/gone/", "--in ../gone",
+                    "--in /gone/dir"):
+            self.assertEqual(len(self.paths(f"python code/make.py {arg}")), 1, arg)
+        w = self.paths("python code/make.py --dir other/sub", files={"other/sub/x.txt": "x"})
+        self.assertEqual(len(w), 1)
+        self.assertIn("not under a sources folder", w[0])
+
+    def test_a_wildcard_source_path(self):
+        def warns(path, files=None):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `{path}`\n"
+            return self.numwarns(self.numbers("x\n", results=res, files=files)[1])
+        for p in ("data/run*.csv", "data/*", "data/run?.csv", "data/**/*.csv"):
+            self.assertEqual(warns(p), [], p)
+        self.assertEqual(warns("data/run[1].csv", {"data/run[1].csv": "a\n"}), [])
+        self.assertEqual(warns("data/gone*.csv"), ["WARN  numbers: results.md:5: Source path data/gone*.csv not found"])
+        w = warns("notes/*.md", {"notes/x.md": "n\n"})
+        self.assertEqual(len(w), 1)
+        self.assertIn("not under a sources folder", w[0])
+        for p in ("../*.csv", "data/../../*.csv", "C:/x/*.csv"):
+            self.assertIn("outside the project", warns(p)[0], p)
+
+    def test_source_line_forms(self):
+        for start in ("Source:", "**Source:**", "**Source**:", "__Source__:", "*Source*:", "- Source:",
+                      "* **Source**:", "1. Source:", "  + Source:"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\n{start} `data/gone.csv`\n"
+            self.assertEqual(len(self.numwarns(self.numbers("x\n", results=res)[1])), 1, start)
+        for start in ("Not a Source:", "- not the Source:", "Sources of error:", "| Source:"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\n{start} `data/gone.csv`\n"
+            self.assertEqual(self.numwarns(self.numbers("x\n", results=res)[1]), [], start)
+
+
 class NumbersByteIdentity(Tmp):
     def build(self, **cfg):
         root = self.tmp / "p"
