@@ -3,6 +3,7 @@
 No network and no Zotero: source text comes from fetch --text-dir. All texts are synthetic.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -471,9 +472,305 @@ class EndToEnd(Project):
         self.pipeline({})
         new = {p for p in self.tmp.rglob("*")} - before
         self.assertTrue(new)
-        for p in new:
-            if p.name != "q.json":
-                self.assertEqual(p.relative_to(self.tmp).parts[0], "audits", p)
+        outside = {p.relative_to(self.tmp).as_posix() for p in new
+                   if p.relative_to(self.tmp).parts[0] != "audits"}
+        self.assertEqual(outside - {"q.json"}, {"audits-log.md"})
+
+
+LOG_HEAD = (
+    "# Audit log\n\n"
+    "One line per /audit-citations report, written by the script: counts only. The reports stay in audits/, "
+    "which is not committed. A line shows that an audit ran, not that anyone read the report. Keep this file "
+    "for this log only. Add nothing below the table.\n\n"
+    "| Date | Section | Fingerprint | Rows | Papers | No supporting quote | Not checked | No source text "
+    "| Quote found | Uncovered rows | Uncited sentences | Bib problems | Report |\n"
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+INTEGER = r"\d+"
+LOG_CELLS = [r"\d{4}-\d\d-\d\d", None, r"[0-9a-f]{12}|-", INTEGER, INTEGER, INTEGER, INTEGER, INTEGER, INTEGER,
+             INTEGER, r"\d+|-", INTEGER, r"audits/\d{4}-\d\d-\d\d(-\d+)?\.md"]
+
+
+def unescape_md(text):
+    """The inverse of the script's md() escaping."""
+    return re.sub(r"\\([\\`*_\[\]()#|!<>])", r"\1", text).replace("&amp;", "&")
+
+
+def plain_words(text):
+    return " ".join(text.split()).casefold()
+
+
+def log_leaks(log_text, section, texts, keys):
+    r"""Two checks that the audit log holds counts only. Returns (shape problems, search hits).
+
+    Shape: the fixed header, then rows of 13 cells that each match their column's pattern.
+    Search: no run of four words of a text (all of a shorter one) and no key is in a data row,
+    as written or with the Markdown escapes undone. The texts are searched as they are: they
+    were never escaped, and a LaTeX "\_" in them must stay."""
+    text = log_text.replace("\r\n", "\n")
+    shape = [] if text.startswith(LOG_HEAD) else ["the header is not the script's"]
+    data = [line for line in text[len(LOG_HEAD):].split("\n") if line]
+    for line in data:
+        cells = ac.split_row(line)
+        if not (line.startswith("| ") and line.endswith(" |") and len(cells) == len(LOG_CELLS)):
+            shape.append("not a row of 13 cells")
+            continue
+        for i, (value, pattern) in enumerate(zip(cells, LOG_CELLS)):
+            if not (unescape_md(value) == section if pattern is None else re.fullmatch(pattern, value)):
+                shape.append(f"column {i + 1}")
+    rows = [plain_words(v) for line in data for v in (line, unescape_md(line))]
+    hits = []
+    for t in texts:
+        words = plain_words(t).split()
+        runs = [" ".join(words[i:i + 4]) for i in range(max(1, len(words) - 3))] if words else []
+        if any(run in row for run in runs for row in rows):
+            hits.append(t)
+    hits += [k for k in keys if any(plain_words(k) in row for row in rows)]
+    return shape, hits
+
+
+class AuditLog(Project):
+    QUOTES = {
+        "r1": "sparse gating halves the routing cost of large models",
+        "r2": "Dense attention remains the default choice in prior systems",
+        "r3": "an invented quote about attention that is nowhere",
+        "r4": "improves recall on every benchmark",
+        "r5": "this sentence is not in the soil chemistry text",
+    }
+
+    def setUp(self):
+        super().setUp()
+        shutil.copytree(FIX, self.tmp, dirs_exist_ok=True)
+        self.log = self.tmp / "audits-log.md"
+
+    def prepare(self, *rows_args):
+        (self.tmp / "q.json").write_text(json.dumps(self.QUOTES), encoding="utf-8")
+        for args in (["rows", *rows_args], ["bib"], ["fetch", "--text-dir", "texts"], ["verify", "--in", "q.json"]):
+            code, out = run(self.tmp, *args)
+            self.assertEqual(code, 0, out)
+
+    def report(self):
+        code, out = run(self.tmp, "report", "--date", "2026-01-02")
+        self.assertEqual(code, 0, out)
+        return out
+
+    def config(self, **audit):
+        p = self.tmp / "research.config.json"
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+        cfg["audit"] = {"section": "Related Work", **audit}
+        p.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def data_rows(self):
+        text = self.log.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(LOG_HEAD), text)
+        return text[len(LOG_HEAD):].splitlines()
+
+    def cache(self, name):
+        return json.loads((self.tmp / "audits" / ".cache" / name).read_text(encoding="utf-8"))
+
+    def folder(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return d
+
+    def folder_link(self, link, target):
+        """A folder symlink, or a directory junction on Windows, removed before the temp folder."""
+        link.parent.mkdir(exist_ok=True)
+        target.mkdir(exist_ok=True)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+            self.addCleanup(os.rmdir, link)
+        else:
+            os.symlink(target, link, target_is_directory=True)
+            self.addCleanup(os.unlink, link)
+
+    def files(self, *extra):
+        return {str(p): p.read_bytes() for d in (self.tmp, *extra) for p in d.rglob("*") if p.is_file()}
+
+    def assert_stops(self, *extra):
+        before = self.files(*extra)
+        for args in (["rows"], ["report", "--date", "2026-01-02"]):
+            code, out = run(self.tmp, *args)
+            self.assertEqual(code, 2, out)
+            self.assertIn("STOP", out)
+            self.assertIn('"audit.log" must be a .md file path', out)
+        self.assertEqual(self.files(*extra), before)
+
+    def test_bad_values_stop(self):
+        self.prepare()
+        for value in ("", True, None, 3, "../x.md", "/abs.md", "C:/x.md", "audits/log.md", "Audits/log.md",
+                      "audits\\log.md", "audits./x.md", "audits /x.md", "audits-log.md:x", "dir/", "main.tex",
+                      ".git/x.md", "a\x01.md"):
+            with self.subTest(value=value):
+                self.config(log=value)
+                self.assert_stops()
+
+    def test_folder_link_into_audits_stops(self):
+        self.prepare()
+        self.folder_link(self.tmp / "notes", self.tmp / "audits")
+        self.config(log="notes/log.md")
+        self.assert_stops()
+
+    def test_folder_link_out_of_project_stops(self):
+        self.prepare()
+        outside = self.folder()
+        self.folder_link(self.tmp / "notes", outside)
+        self.config(log="notes/log.md")
+        self.assert_stops(outside)
+
+    def test_md_name_that_links_to_something_else_stops(self):
+        self.prepare()
+        self.folder_link(self.tmp / "x.md", self.tmp / "plain")
+        self.config(log="x.md")
+        self.assert_stops()
+
+    def test_default_name_that_links_to_something_else_stops(self):
+        self.prepare()
+        self.folder_link(self.log, self.tmp / "plain")
+        self.assert_stops()
+
+    def test_file_symlink_to_tex_stops(self):
+        self.prepare()
+        try:
+            os.symlink(self.tmp / "main.tex", self.tmp / "x.md")
+        except OSError:
+            self.skipTest("no right to create a file symlink")
+        self.config(log="x.md")
+        self.assert_stops()
+
+    def test_first_report_creates_the_log(self):
+        self.prepare()
+        out = self.report()
+        self.assertEqual(out.rstrip().splitlines()[-1], "LOG audits-log.md")
+        self.assertEqual(len(self.data_rows()), 1)
+        self.assertNotIn(b"\r", self.log.read_bytes())
+
+    def test_second_report_appends_one_row(self):
+        self.prepare()
+        self.report()
+        first = self.log.read_bytes()
+        self.report()
+        second = self.log.read_bytes()
+        self.assertEqual(second[:len(first)], first)
+        added = second[len(first):].decode("utf-8")
+        self.assertEqual(added.count("\n"), 1)
+        self.assertEqual(ac.split_row(added)[-1], "audits/2026-01-02-2.md")
+
+    def test_row_matches_the_printed_counts(self):
+        self.prepare()
+        out = self.report()
+        line = next(l for l in out.splitlines() if l.startswith("COUNT "))
+        count = {a or b: int(n) for a, b, n in re.findall(r'(?:"([^"]+)"|(\w+))=(\d+)', line)}
+        uncited = int(re.search(r"^UNCITED sentences=(\d+)", out, re.M).group(1))
+        head = (self.tmp / "audits" / "2026-01-02.md").read_text(encoding="utf-8")
+        fp = re.search(r"^Fingerprint: `([0-9a-f]{12})`", head, re.M).group(1)
+        rows = self.cache("rows.json")
+        self.assertEqual(ac.split_row(self.data_rows()[0]), [str(v) for v in (
+            "2026-01-02", "Related Work", fp, len(rows["rows"]), rows["meta"]["papers"],
+            count["no supporting quote found"], count.get("not checked", 0), count["no source text"],
+            count["quote found"], count["uncovered_rows"], uncited, count["bib_problems"],
+            "audits/2026-01-02.md")])
+
+    def test_log_holds_no_paper_text(self):
+        self.prepare()
+        self.report()
+        rows = self.cache("rows.json")["rows"]
+        sentences = [r["sentence"] for r in rows]
+        quotes = list(self.QUOTES.values())
+        keys = [r["key"] for r in rows]
+        text = self.log.read_text(encoding="utf-8")
+        self.assertEqual(log_leaks(text, "Related Work", sentences + quotes, keys), ([], []))
+
+        special = ["the_sparse [gating] * halves routing & memory cost", "a_b [c] * d & e", "the\\_a set\\_b in",
+                   "100\\% of a\\_b \\& c"]
+        odd_keys = ["k_1[x]*&y"]
+        good = self.data_rows()[0]
+        cells = ac.split_row(good)
+        for leak in sentences + quotes + keys + special + odd_keys:
+            shown = ac.md(leak, 80)
+            for name, row in (("extra column", good + f" {shown} |"),
+                              ("section", "| " + " | ".join([cells[0], shown, *cells[2:]]) + " |"),
+                              ("report", "| " + " | ".join([*cells[:-1], shown]) + " |")):
+                with self.subTest(leak=leak, where=name):
+                    bad = text.replace(good, row)
+                    shape, hits = log_leaks(bad, "Related Work", sentences + quotes + special, keys + odd_keys)
+                    self.assertTrue(shape)
+                    self.assertTrue(hits)
+
+    def test_row_escapes_the_section(self):
+        row = ac.log_row({"section": "A | B\nC\x07D", "papers": 1}, [], {}, 0, None, 0, "2026-01-02",
+                         "audits/2026-01-02.md")
+        cells = ac.split_row(row)
+        self.assertEqual(len(cells), 13)
+        self.assertEqual(cells[1], "A | B CD")
+        self.assertEqual(len(row.splitlines()), 1)
+
+    def test_section_with_a_pipe_end_to_end(self):
+        tex = self.tmp / "sections" / "related.tex"
+        tex.write_text(tex.read_text(encoding="utf-8").replace("{Related Work}", "{A | B}"), encoding="utf-8")
+        self.config(section="A | B")
+        self.prepare()
+        self.report()
+        cells = ac.split_row(self.data_rows()[0])
+        self.assertEqual((len(cells), cells[1]), (13, "A | B"))
+
+    def test_append_keeps_crlf_and_earlier_bytes(self):
+        before = b"# x\r\n| a |\r\nend\xff"
+        self.log.write_bytes(before)
+        self.assertIsNone(ac.append_log(self.tmp, "audits-log.md", "| row |"))
+        self.assertEqual(self.log.read_bytes(), before + b"\r\n| row |\r\n")
+
+    def test_log_off(self):
+        self.config(log=False)
+        self.prepare()
+        out = self.report()
+        self.assertNotIn("LOG", out)
+        self.assertFalse(self.log.exists())
+        self.assertTrue((self.tmp / "audits" / "2026-01-02.md").exists())
+
+    def test_log_moved(self):
+        (self.tmp / "notes").mkdir()
+        self.config(log="notes\\log.MD")
+        self.prepare()
+        self.assertIn("LOG notes/log.MD", self.report().splitlines())
+        self.assertTrue((self.tmp / "notes" / "log.MD").is_file())
+        self.assertFalse(self.log.exists())
+
+    def assert_not_written(self, rel):
+        self.assertTrue(ac.append_log(self.tmp, rel, "| row |"))
+        self.config(log=rel)
+        self.prepare()
+        out = self.report()
+        self.assertIn(f"WARN  audit log not written ({rel}): ", out)
+        self.assertNotIn("\nLOG ", out)
+        self.assertTrue((self.tmp / "audits" / "2026-01-02.md").is_file())
+
+    def test_folder_at_the_log_path_warns(self):
+        self.log.mkdir()
+        self.assert_not_written("audits-log.md")
+
+    def test_missing_parent_folder_warns(self):
+        self.assert_not_written("nowhere/log.md")
+        self.assertFalse((self.tmp / "nowhere").exists())
+
+    def test_old_cache_gives_dashes(self):
+        self.prepare()
+        p = self.tmp / "audits" / ".cache" / "rows.json"
+        data = self.cache("rows.json")
+        del data["meta"]["fingerprint"], data["uncited"]
+        p.write_text(json.dumps(data), encoding="utf-8")
+        self.report()
+        cells = ac.split_row(self.data_rows()[0])
+        self.assertEqual((cells[2], cells[10]), ("-", "-"))
+
+    def test_only_the_report_and_cache_go_under_audits(self):
+        self.prepare()
+        before = set((self.tmp / "audits").iterdir())
+        self.report()
+        self.assertEqual({p.name for p in set((self.tmp / "audits").iterdir()) - before}, {"2026-01-02.md"})
+        self.assertEqual({p.name for p in (self.tmp / "audits").iterdir()},
+                         {".gitignore", ".cache", "2026-01-02.md"})
+        self.assertEqual((self.tmp / "audits" / ".gitignore").read_text(encoding="utf-8"), "*\n")
 
 
 class Uncited(Project):

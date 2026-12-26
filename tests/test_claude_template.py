@@ -13,7 +13,7 @@ GUIDE_URL = "docs/GUIDE.md#4-where-everything-lives"
 MAP_PATHS = (
     "research.config.json", "plan.md", "decisions.md", "verification.md",
     "open-items.md", "bib/", "checks/", "reviews/", "worklog.md", "figures/",
-    "audits/",
+    "audits/", "audits-log.md",
 )
 CODE_SPAN = re.compile(r"`([^`\n]+)`")
 

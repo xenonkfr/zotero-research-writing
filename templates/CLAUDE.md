@@ -21,6 +21,7 @@ Where this plugin keeps things. Folders appear when their command first runs. Fu
 - `bib/`: bib files and `bib_verification_log.md`. `checks/`: gap checks from `/find-gap`.
 - `reviews/`: `/mock-review` reports. `worklog.md`: `/revise` log. `figures/`: `/figure` writes its outputs and scripts here.
 - `audits/`: `/audit-citations` reports and cached paper text; git-ignored, local only, never commit.
+- `audits-log.md`: one line of counts per `/audit-citations` report; commit it with the paper.
 <!-- Your own folders, one line each: - folder/: what it holds -->
 
 ## Project notes

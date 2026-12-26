@@ -33,12 +33,16 @@ verify  Reads a JSON file of offered quotes and checks each quote against the ca
         names the rows (or cite keys) whose agent did not read the whole paper: a rejected quote
         is noted as such, and a row without a quote is "not checked". Any other value gets a
         WARN, and every row without a supporting quote is noted.
-report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
+report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report), then appends one
+        line of counts (no quotes, sentences, keys or titles) to audits-log.md at the project
+        root, a file meant to be committed. "audit": {"log": "<path>.md"} moves it (inside the
+        project, not under audits/ or .git/); "log": false turns it off.
 clean   Deletes audits/.cache/.
 
 The section comes from --section, else "audit": {"section": "..."} in
-research.config.json, else "Related Work". Nothing outside audits/ is written; audits/
-gets a .gitignore containing "*" so reports and cached text are not committed.
+research.config.json, else "Related Work". Nothing outside audits/ is written except that
+one appended line; audits/ gets a .gitignore containing "*" so reports and cached text are
+not committed.
 
 Exit codes: 0 ran, 2 could not run.
 """
@@ -62,6 +66,18 @@ from check_citations import (  # noqa: E402  (also sets stdout to UTF-8)
 )
 
 DEFAULT_SECTION = "Related Work"
+AUDIT_LOG_DEFAULT = "audits-log.md"
+AUDIT_LOG_HEAD = (
+    "# Audit log",
+    "",
+    "One line per /audit-citations report, written by the script: counts only. The reports stay in audits/, "
+    "which is not committed. A line shows that an audit ran, not that anyone read the report. Keep this file "
+    "for this log only. Add nothing below the table.",
+    "",
+    "| Date | Section | Fingerprint | Rows | Papers | No supporting quote | Not checked | No source text "
+    "| Quote found | Uncovered rows | Uncited sentences | Bib problems | Report |",
+    "|" + " --- |" * 13,
+)
 ZOTERO = "http://localhost:23119/api"
 QUOTE_CAP = 300
 MIN_QUOTE_WORDS = 6
@@ -144,10 +160,36 @@ def project():
     if not isinstance(section, str) or not section.strip():
         raise Stop(f'{CONFIG_NAME}: "audit.section" must be a non-empty string')
     cfg["audit_section"] = section
+    cfg["audit_log"] = audit_log_path(root, audit.get("log", AUDIT_LOG_DEFAULT))
     z = raw.get("zotero") or {}
     key = z.get("collection_key", "") if isinstance(z, dict) else ""
     cfg["zotero_collection"] = key.strip() if isinstance(key, str) and re.fullmatch(r"\s*[A-Z0-9]{8}\s*", key) else ""
     return root, cfg
+
+
+def audit_log_path(root, value):
+    """The "audit.log" value as a project-relative path with forward slashes, or "" for off."""
+    if value is False:
+        return ""
+    bad = Stop(f'{CONFIG_NAME}: "audit.log" must be a .md file path inside the project '
+               "(not under audits/ or .git/), or false")
+    if not isinstance(value, str) or not value:
+        raise bad
+    # the same checks on every OS; ':' covers drive letters and NTFS alternate data streams,
+    # and Windows drops a trailing '.' or space, so "audits./x.md" would land in audits/
+    parts = re.split(r"[/\\]", value)
+    if (":" in value or any(unicodedata.category(c).startswith("C") for c in value)
+            or any(not part or part.endswith((".", " ")) for part in parts)):
+        raise bad
+    # resolved too: a link may lead into audits/, out of the project or to another kind of file
+    try:
+        real = root.joinpath(*parts).resolve().relative_to(root.resolve()).parts
+    except (OSError, RuntimeError, ValueError):
+        raise bad
+    for found in (parts, real):
+        if not found or found[0].casefold() in ("audits", ".git") or not found[-1].casefold().endswith(".md"):
+            raise bad
+    return "/".join(parts)
 
 
 def audits_dir(root):
@@ -1169,6 +1211,48 @@ def uncited_lines(uncited):
     return out
 
 
+def cell(text, cap=80):
+    """User text for one cell of a table row: one line, no control characters, Markdown escaped."""
+    text = " ".join(str(text).split())
+    return md("".join(c for c in text if not unicodedata.category(c).startswith("C")), cap)
+
+
+def log_row(meta, rows, counts, flagged, uncited, bib_problems, today, report_rel):
+    """The audit log's table row for one report: counts only, nothing from the papers or their text."""
+    values = [today, cell(meta["section"]), meta.get("fingerprint") or "-", len(rows), meta["papers"],
+              *(counts.get(g, 0) for g in (NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND)), flagged,
+              "-" if uncited is None else len(uncited["sentences"]), bib_problems, report_rel]
+    return "| " + " | ".join(str(v) for v in values) + " |"
+
+
+def append_log(root, rel, row):
+    """Append the row in binary, so earlier bytes are never decoded or rewritten.
+    Returns None, or why the line was not written."""
+    path = root / rel
+    try:
+        head = last = b""
+        try:
+            with open(path, "rb") as f:
+                head = f.read(65536)
+                if head:
+                    f.seek(-1, 2)
+                    last = f.read(1)
+        except FileNotFoundError:
+            pass
+        if head:
+            i = head.find(b"\n")
+            end = b"\r\n" if i > 0 and head[i - 1:i] == b"\r" else b"\n"
+            start = b"" if last == b"\n" else end
+        else:
+            end = b"\n"
+            start = "".join(line + "\n" for line in AUDIT_LOG_HEAD).encode("utf-8")
+        with open(path, "ab") as f:
+            f.write(start + row.encode("utf-8") + end)
+    except OSError as e:
+        return e.strerror or str(e)
+    return None
+
+
 def write_report(root, rows, meta, bib, results, today, status=None, uncited=None):
     order = [NOT_FOUND, NOT_CHECKED, NO_TEXT, FOUND]
     group = {g: [] for g in order}
@@ -1787,11 +1871,18 @@ def cmd_report(args, root, cfg):
         raise Stop("--date must be YYYY-MM-DD")
     p, counts, flagged = write_report(root, data["rows"], data["meta"], bib, results, today, status,
                                        data.get("uncited"))
-    print(f"REPORT {p.relative_to(root).as_posix()}")
+    report_rel = p.relative_to(root).as_posix()
+    bib_problems = sum(1 for b in bib if b.get("kind", "fields") in BIB_KINDS)
+    print(f"REPORT {report_rel}")
     if data.get("uncited") is not None:
         print(uncited_line(data["uncited"]))
-    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={sum(1 for b in bib if b.get('kind', 'fields') in BIB_KINDS)}"
+    print("COUNT " + " ".join(f'"{g}"={n}' for g, n in counts.items()) + f" bib_problems={bib_problems}"
           + f" uncovered_rows={flagged}")
+    rel = cfg["audit_log"]
+    if rel:
+        why = append_log(root, rel, log_row(data["meta"], data["rows"], counts, flagged, data.get("uncited"),
+                                            bib_problems, today, report_rel))
+        print(f"WARN  audit log not written ({rel}): {why}" if why else f"LOG {rel}")
 
 
 def cmd_clean(args, root, cfg):
