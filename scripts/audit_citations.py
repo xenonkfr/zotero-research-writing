@@ -62,7 +62,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_citations import (  # noqa: E402  (also sets stdout to UTF-8)
     CITE, CONFIG_NAME, TEX_INPUT, TEX_OPT, ConfigError, cite_keys, find_root,
-    load_config, split_comment,
+    load_config, network_path, safe, split_comment,
 )
 
 DEFAULT_SECTION = "Related Work"
@@ -251,6 +251,9 @@ def tex_lines(root, path, seen, out, warns):
             pos = m.end()
             name = m.group(1).strip()
             name = name if Path(name).suffix else name + ".tex"
+            if network_path(name):
+                warns.append(f"{rel}:{n}: \\input of a network path refused: {safe(m.group(1).strip())}")
+                continue
             target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
             if target is None:
                 warns.append(f"{rel}:{n}: \\input target not found: {m.group(1).strip()}")

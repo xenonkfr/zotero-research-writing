@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -112,6 +113,24 @@ class Scanner(Project):
         self.assertIn("outside the project refused", out)
         self.assertNotIn("\tz\t", out)
         self.tmp = base
+
+    def test_network_paths_refused_before_any_filesystem_call(self):
+        for p in ("//host.invalid/share/x", "\\\\host.invalid\\share\\x", "/\\host.invalid/x"):
+            self.make({"main.tex": "\\section{Related Work}\nA \\cite{a}.\n\\input{%s}\n" % p})
+            real = Path.is_file
+
+            def is_file(path, *args, **kwargs):
+                self.assertFalse(str(path).replace("\\", "/").startswith("//"), path)
+                return real(path, *args, **kwargs)
+            out, warns = [], []
+            with unittest.mock.patch.object(Path, "is_file", is_file):
+                ac.tex_lines(self.tmp, self.tmp / "main.tex", set(), out, warns)
+            self.assertEqual(len(warns), 1)
+            self.assertIn("main.tex:3: \\input of a network path refused: ", warns[0])
+            self.make({}, {"tex": [p]})
+            code, text = run(self.tmp, "rows")
+            self.assertEqual(code, 2)
+            self.assertIn('"tex" names a network path, which is never opened', text)
 
     def test_stops(self):
         self.make({"main.tex": "\\section{Intro}\nA \\cite{a}.\n"})
