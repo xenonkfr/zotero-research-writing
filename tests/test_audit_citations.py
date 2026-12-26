@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -112,6 +113,46 @@ class Scanner(Project):
         self.assertIn("outside the project refused", out)
         self.assertNotIn("\tz\t", out)
         self.tmp = base
+
+    def test_network_paths_refused_before_any_filesystem_call(self):
+        for p in ("//host.invalid/share/x", "\\\\host.invalid\\share\\x", "/\\host.invalid/x"):
+            self.make({"main.tex": "\\section{Related Work}\nA \\cite{a}.\n\\input{%s}\n" % p})
+            real = Path.is_file
+
+            def is_file(path, *args, **kwargs):
+                self.assertFalse(str(path).replace("\\", "/").startswith("//"), path)
+                return real(path, *args, **kwargs)
+            out, warns = [], []
+            with unittest.mock.patch.object(Path, "is_file", is_file):
+                ac.tex_lines(self.tmp, self.tmp / "main.tex", set(), out, warns)
+            self.assertEqual(len(warns), 1)
+            self.assertIn("main.tex:3: \\input of a network path refused: ", warns[0])
+            self.make({}, {"tex": [p]})
+            code, text = run(self.tmp, "rows")
+            self.assertEqual(code, 2)
+            self.assertIn('"tex" names a network path, which is never opened', text)
+
+    def test_a_cite_key_that_is_a_network_path_is_never_looked_up(self):
+        cache = self.tmp / "cache"
+        cache.mkdir()
+        real = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            self.assertFalse(str(path).replace("\\", "/").startswith("//"), path)
+            return real(path, *args, **kwargs)
+        keys = ["//host.invalid/share/x", "\\\\host.invalid\\share\\x"]
+        with unittest.mock.patch.object(Path, "resolve", resolve):
+            status = ac.fetch_dir(keys, self.tmp, cache)
+        self.assertEqual(status, {k: {"status": "no text file"} for k in keys})
+
+    def test_cached_text_is_named_from_the_key(self):
+        cache = self.tmp / "cache"
+        cache.mkdir()
+        (cache / ac.key_file("a")).write_text("The gate drops half of all the weights here.", encoding="utf-8")
+        rows = [{"id": "r1", "key": "a", "sentence": "S."}]
+        status = {"a": {"status": "ok", "file": "//host.invalid/share/x", "truncated": False}}
+        res = ac.check_quotes(rows, status, {"r1": "The gate drops half of all the weights here."}, cache)
+        self.assertEqual(res["r1"]["result"], ac.FOUND)
 
     def test_stops(self):
         self.make({"main.tex": "\\section{Intro}\nA \\cite{a}.\n"})
@@ -1026,8 +1067,8 @@ class MoreQuotes(unittest.TestCase):
     def check(self, status, quotes, text="alpha beta gamma delta epsilon zeta eta theta"):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "f.txt").write_text(text, encoding="utf-8")
-        return ac.check_quotes(self.ROWS, {"k": {"file": "f.txt", **status}}, quotes, tmp)["r1"]["result"]
+        (tmp / ac.key_file("k")).write_text(text, encoding="utf-8")
+        return ac.check_quotes(self.ROWS, {"k": {"file": ac.key_file("k"), **status}}, quotes, tmp)["r1"]["result"]
 
     def test_truncated_paper_with_no_quote_is_no_source_text(self):
         r = self.check({"status": "ok", "truncated": True, "pages": "100 of 140"}, {"r1": None})
@@ -1041,8 +1082,8 @@ class MoreQuotes(unittest.TestCase):
     def test_absent_row_is_not_checked(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "f.txt").write_text("alpha beta gamma delta epsilon zeta eta theta", encoding="utf-8")
-        res = ac.check_quotes(self.ROWS, {"k": {"file": "f.txt", "status": "ok"}}, {}, tmp)["r1"]
+        (tmp / ac.key_file("k")).write_text("alpha beta gamma delta epsilon zeta eta theta", encoding="utf-8")
+        res = ac.check_quotes(self.ROWS, {"k": {"file": ac.key_file("k"), "status": "ok"}}, {}, tmp)["r1"]
         self.assertEqual(res, {"quote": None, "note": ac.NOT_CHECKED_NOTE, "result": ac.NOT_CHECKED})
 
     def test_non_ok_status_beats_not_checked(self):
@@ -1071,11 +1112,11 @@ class Uncovered(unittest.TestCase):
     def check(self, reply, sentence=SENT, status=None):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "f.txt").write_text(self.TEXT, encoding="utf-8")
+        (tmp / ac.key_file("k")).write_text(self.TEXT, encoding="utf-8")
         row = {"id": "r1", "sid": "s1", "key": "k"}
         if sentence is not None:
             row["sentence"] = sentence
-        st = {"file": "f.txt", **(status or {"status": "ok"})}
+        st = {"file": ac.key_file("k"), **(status or {"status": "ok"})}
         return ac.check_quotes([row], {"k": st}, {"r1": reply}, tmp)["r1"]
 
     QUOTE = "alpha beta gamma delta epsilon zeta"

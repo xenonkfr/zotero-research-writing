@@ -62,7 +62,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_citations import (  # noqa: E402  (also sets stdout to UTF-8)
     CITE, CONFIG_NAME, TEX_INPUT, TEX_OPT, ConfigError, cite_keys, find_root,
-    load_config, split_comment,
+    load_config, network_path, safe, split_comment,
 )
 
 DEFAULT_SECTION = "Related Work"
@@ -251,6 +251,9 @@ def tex_lines(root, path, seen, out, warns):
             pos = m.end()
             name = m.group(1).strip()
             name = name if Path(name).suffix else name + ".tex"
+            if network_path(name):
+                warns.append(f"{rel}:{n}: \\input of a network path refused: {safe(m.group(1).strip())}")
+                continue
             target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
             if target is None:
                 warns.append(f"{rel}:{n}: \\input target not found: {m.group(1).strip()}")
@@ -886,7 +889,7 @@ def fetch_dir(keys, folder, cache):
     status = {}
     for k in keys:
         p = folder / f"{k}.txt"
-        if p.resolve().parent != folder.resolve() or not p.is_file():
+        if network_path(k) or p.resolve().parent != folder.resolve() or not p.is_file():
             status[k] = {"status": "no text file"}
             continue
         text = p.read_text(encoding="utf-8")
@@ -1046,7 +1049,8 @@ def check_quotes(rows, status, quotes, cache, unread=(), unsure=False):
             res["result"] = NOT_FOUND
         else:
             if r["key"] not in texts:
-                texts[r["key"]] = normalise((cache / st["file"]).read_text(encoding="utf-8"))
+                # named from the key, not from fetch.json: a project may come with its own cache folder
+                texts[r["key"]] = normalise((cache / key_file(r["key"])).read_text(encoding="utf-8"))
             if len(q.split()) < MIN_QUOTE_WORDS:
                 res["result"] = NOT_FOUND
                 res["note"] = f"the offered quote has fewer than {MIN_QUOTE_WORDS} words"

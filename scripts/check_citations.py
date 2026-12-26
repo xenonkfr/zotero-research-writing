@@ -33,6 +33,8 @@ research.config.json keys used here:
                         listed results rows are hashed (see "Figures"), and that
                         with "numbers" set the results file is read (see "Numbers").
                         An http(s) link in sources.code is not checked and never fetched.
+  A network path (//host/share, \\\\host\\share) is never opened: in docs, bibs, tex, results
+  or sources it is a config error, and in \\input it is a WARN.
   codebook              (opt-in) path of the data codebook; "" or false (the default)
                         turns the codebook reading and report off
   open_items            path of the open-items register (default "open-items.md");
@@ -330,6 +332,15 @@ def find_root(start):
     return None
 
 
+def network_path(name):
+    """True for a path to a network share or device, such as //host/share or \\\\?\\UNC\\host.
+
+    Checked before any filesystem call: on Windows only asking whether such a path exists contacts
+    the host and may send it the user's login. The same on every OS."""
+    p = name.strip().replace("\\", "/")
+    return p.startswith("//") or PureWindowsPath("C:/", p).drive.startswith("\\\\")
+
+
 def load_config(root):
     try:
         cfg = json.loads((root / CONFIG_NAME).read_text(encoding="utf-8"))
@@ -351,6 +362,14 @@ def load_config(root):
     if not isinstance(sources, dict) or not all(
             isinstance(v, list) and all(isinstance(x, str) for x in v) for v in sources.values()):
         raise ConfigError(f'{CONFIG_NAME}: "sources" must be an object of string lists')
+    tex = cfg.get("tex") or []
+    tex = [tex] if isinstance(tex, str) else list(tex)
+    named = {"docs": cfg.get("docs", []), "bibs": cfg.get("bibs", []), "tex": tex, "results": [results],
+             **{f"sources.{k}": v for k, v in sources.items()}}
+    for k, paths in named.items():
+        for p in paths:
+            if network_path(p):
+                raise ConfigError(f'{CONFIG_NAME}: "{k}" names a network path, which is never opened: {safe(p)}')
     open_items = cfg.get("open_items")
     if open_items is None:
         open_items = OI_DEFAULT
@@ -376,7 +395,6 @@ def load_config(root):
     elif numbers is not True:
         raise ConfigError(f'{CONFIG_NAME}: "numbers" must be true or false')
     docs = cfg.get("docs", ["plan.md", "verification.md"])
-    tex = cfg.get("tex") or []
     return {
         "numbers": numbers,
         "codebook": codebook,
@@ -389,7 +407,7 @@ def load_config(root):
         "verified_claim_docs": cfg.get("verified_claim_docs", docs[:1]),
         "exempt_prefixes": tuple(cfg.get("claim_line_exempt_prefixes", ["**Legend", "**How this", "| Item"])),
         "non_citation_urls": set(cfg.get("non_citation_urls", [])),
-        "tex": [tex] if isinstance(tex, str) else list(tex),
+        "tex": tex,
         "strict": cfg.get("strict") is True,
     }
 
@@ -896,7 +914,8 @@ def scan_tex(root, path, entries, state, in_preamble=False):
             continue
         name = m.group(1).strip()
         name = name if os.path.splitext(name)[1] else name + ".tex"
-        target = next((p for p in (root / name, path.parent / name) if p.is_file()), None)
+        network = network_path(name)
+        target = None if network else next((p for p in (root / name, path.parent / name) if p.is_file()), None)
         found = name.replace("\\", "/")  # a target that is missing still counts, by its written name
         if target:
             try:
@@ -907,6 +926,8 @@ def scan_tex(root, path, entries, state, in_preamble=False):
                                  "target": m.group(1).strip(), "found": found})
         if target:
             scan_tex(root, target, entries, state, in_preamble or in_pre(line_of(m.start())))
+        elif network:
+            state["warns"].append(f"{rel}:{line_of(m.start())}: \\input of a network path refused: {safe(m.group(1).strip())}")
         else:
             state["warns"].append(f"{rel}:{line_of(m.start())}: \\input target not found: {m.group(1).strip()}")
 

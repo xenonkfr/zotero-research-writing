@@ -1,5 +1,7 @@
 """Tests for scripts/check_citations.py. Run from the repo root: python -m unittest"""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -349,6 +351,79 @@ class CommandLineAndConfig(Tmp):
             self.assertEqual(code, 1, cfg)
             self.assertNotIn(b"Traceback", err)
             self.assertIn("must be a list of strings", out.decode())
+
+
+NETWORK = ["//host.invalid/share/x", "\\\\host.invalid\\share\\x", "/\\host.invalid/share/x",
+           "\\/host.invalid/share/x", "\\\\?\\UNC\\host.invalid\\share\\x", "//./pipe/x", " //host.invalid/share/x"]
+
+
+class NetworkPaths(Tmp):
+    """Asking whether //host/share exists is enough for Windows to contact the host, so the tests
+    watch every filesystem call, not only the output."""
+
+    def watched(self, mod, call):
+        """call()'s result; fails when a Path method is used on a network path meanwhile."""
+        seen = []
+
+        def spy(name):
+            real = getattr(Path, name)
+
+            def method(path, *args, **kwargs):
+                if str(path).replace("\\", "/").startswith("//"):
+                    seen.append((name, str(path)))
+                    raise AssertionError(f"{name} called on {path}")
+                return real(path, *args, **kwargs)
+            return unittest.mock.patch.object(Path, name, method)
+
+        patches = [spy(n) for n in ("exists", "is_file", "is_dir", "resolve", "stat", "open", "read_text")]
+        for p in patches:
+            p.start()
+        try:
+            return call()
+        finally:
+            for p in patches:
+                p.stop()
+            self.assertEqual(seen, [])
+
+    def test_recognised(self):
+        mod = load_checker()
+        for p in NETWORK:
+            self.assertTrue(mod.network_path(p), p)
+        for p in ("main.tex", "sections/a.tex", "../shared/refs.bib", "/home/u/refs.bib", "C:/work/refs.bib",
+                  "C:\\work\\refs.bib", "a//b.tex", "https://example.com/x", ""):
+            self.assertFalse(mod.network_path(p), p)
+
+    def test_config_entries_are_refused_before_any_filesystem_call(self):
+        mod = load_checker()
+        for p in NETWORK:
+            for key, cfg in (("docs", {"docs": [p]}), ("bibs", {"bibs": [p]}), ("tex", {"tex": [p]}), ("tex", {"tex": p}),
+                             ("results", {"results": p}), ("sources.data", {"sources": {"data": [p]}, "codebook": "codebook.md"}),
+                             ("sources.code", {"sources": {"code": [p]}})):
+                root = self.project({"codebook.md": ""}, cfg)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = self.watched(mod, lambda: mod.main(["--root", str(root)]))
+                self.assertEqual(code, 1, (p, cfg))
+                self.assertIn(f'research.config.json: "{key}" names a network path, which is never opened: ', buf.getvalue())
+
+    def test_input_is_refused_before_any_filesystem_call(self):
+        mod = load_checker()
+        for p in NETWORK:
+            for command in ("input", "include"):
+                root = self.project({"main.tex": "Text \\cite{a}.\n\\%s{%s}\nMore \\cite{b}.\n" % (command, p)},
+                                    {"tex": ["main.tex"], "numbers": True, "results": "results.md"})
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = self.watched(mod, lambda: mod.main(["--root", str(root)]))
+                self.assertEqual(code, 0, p)
+                self.assertIn("WARN  main.tex:2: \\input of a network path refused: ", buf.getvalue())
+
+    def test_absolute_local_paths_still_work(self):
+        self.project({"other/refs2.bib": "@article{z, title={Z}}\n", "part.tex": "See \\cite{z}.\n"})
+        code, out = self.tex("\\input{%s}\n" % (self.tmp / "part.tex").as_posix(),
+                             bibs=[(self.tmp / "other/refs2.bib").as_posix()])
+        self.assertEqual(code, 0, out)
+        self.assertFalse([x for x in out if "network" in x])
 
 
 class V010FailPaths(Tmp):
