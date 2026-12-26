@@ -30,8 +30,9 @@ verify  Reads a JSON file of offered quotes and checks each quote against the ca
         words (3 or more; LaTeX commands, cites and math ignored) are a run of whole words of
         the sentence, and shown as the sentence's own words. The list form
         [{"row": ..., "quote": ..., "uncovered": [...]}] is accepted too. A top-level "unread" list
-        names the rows whose agent did not read the whole paper: a rejected quote is noted as such,
-        and a row without a quote is "not checked".
+        names the rows (or cite keys) whose agent did not read the whole paper: a rejected quote
+        is noted as such, and a row without a quote is "not checked". Any other value gets a
+        WARN, and every row without a supporting quote is noted.
 report  Writes audits/YYYY-MM-DD.md (never overwrites an existing report).
 clean   Deletes audits/.cache/.
 
@@ -77,6 +78,8 @@ NO_TEXT = "no source text"
 UNREADABLE = "unreadable text"
 NOT_CHECKED = "not checked"
 UNREAD_NOTE = "the agent did not read the whole paper, so check it by hand"
+UNREAD_UNSURE_NOTE = ("an agent did not read a whole paper and which rows that affects was not recorded, "
+                      "so check it by hand")
 NOT_CHECKED_NOTE = ("no usable answer was recorded for this row: run /audit-citations again or check it "
                     "by hand")
 
@@ -962,13 +965,32 @@ def check_uncovered(sentence, pieces, key=None):
     return kept, not_in, other
 
 
-def check_quotes(rows, status, quotes, cache, unread=()):
+def unread_rows(value, rows):
+    """(the ids of the rows an "unread" value names, whether part of it names none).
+
+    A row id in any case or with spaces counts, and a cite key stands for all its rows."""
+    if value is None or value is False:
+        return set(), False
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return set(), True
+    named, unsure = set(), False
+    for x in value:
+        x = x.strip() if isinstance(x, str) else None
+        found = {r["id"] for r in rows if x is not None and (r["id"].lower() == x.lower() or r.get("key") == x)}
+        named |= found
+        unsure = unsure or not found
+    return named, unsure
+
+
+def check_quotes(rows, status, quotes, cache, unread=(), unsure=False):
     results, texts = {}, {}
     for r in rows:
         st = status.get(r["key"], {"status": "not fetched"})
         value = quotes.get(r["id"])
         q, pieces, _ = parse_reply(value)
-        partly = r["id"] in unread
+        partly = r["id"] in unread or (isinstance(value, dict) and bool(value.get("unread")))
         res = {"quote": q or None, "note": ""}
         if st["status"] != "ok":
             res["result"] = f"{NO_TEXT} ({st['status']})"
@@ -996,6 +1018,8 @@ def check_quotes(rows, status, quotes, cache, unread=()):
                 res["note"] = "the offered quote is not in the source"
             if partly and res["result"] != FOUND:
                 res["note"] += "; " + UNREAD_NOTE
+        if unsure and not partly and res["result"] == NOT_FOUND:
+            res["note"] = "; ".join(x for x in (res["note"], UNREAD_UNSURE_NOTE) if x)
         if res["result"] == FOUND and pieces and r.get("sentence"):
             kept, not_in, other = check_uncovered(r["sentence"], pieces, r.get("key"))
             if kept:
@@ -1715,17 +1739,21 @@ def cmd_verify(args, root, cfg):
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Stop(f"cannot read quotes from {args.infile}: {e}")
     if isinstance(data, list):
-        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered") if x in d}
-                                    if "uncovered" in d or "quote" not in d else d["quote"])
+        data = {str(d.get("row")): ({x: d[x] for x in ("quote", "uncovered", "unread") if x in d}
+                                    if "uncovered" in d or "unread" in d or "quote" not in d else d["quote"])
                 for d in data if isinstance(d, dict) and d.get("row") is not None}
     if not isinstance(data, dict):
         raise Stop('quotes file must be a JSON object {"<row id>": "quote", null or {"quote": ..., "uncovered": [...]}}')
-    unread = data.pop("unread") if isinstance(data.get("unread"), list) else []
+    unread, unsure = unread_rows(data.pop("unread", None), rows)
     known = {r["id"] for r in rows}
     data = {str(k): v for k, v in data.items()}
     unknown = sorted(k for k in data if k not in known)
-    results = check_quotes(rows, status, data, root / "audits" / ".cache", {str(x) for x in unread})
+    results = check_quotes(rows, status, data, root / "audits" / ".cache", unread, unsure)
     save_json(root, "verify.json", results)
+    if unsure:
+        print('WARN  "unread" in the quotes file does not say which rows were not read in full. Write it as a list '
+              'of row ids, e.g. "unread": ["r4", "r7"], and run verify again. Until then every row without a '
+              "supporting quote is noted.")
     for w in unknown[:UNKNOWN_SHOWN]:  # ids come from the agent's reply: capped and escaped
         print(f"WARN  quote for unknown row {ascii(w[:ROW_ID_CAP])}{'...' if len(w) > ROW_ID_CAP else ''} ignored")
     if len(unknown) > UNKNOWN_SHOWN:

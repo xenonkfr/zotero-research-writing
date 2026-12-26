@@ -965,6 +965,37 @@ class UncoveredReport(Project):
         v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
         self.assertEqual((v["r1"]["result"], v["r1"]["note"]), (ac.FOUND, ""))
 
+    def unread_case(self, unread, **rows):
+        quotes = {"r1": "a paraphrase of the paper that is not in its text", "r2": None}
+        out, _ = self.pipeline({**quotes, **rows, "unread": unread})
+        v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
+        return out, v
+
+    def test_unread_left_as_true_is_not_a_plain_negative(self):
+        for shape in (True, "yes", {"k": 1}, 1, ["no-such-row"], [None]):
+            out, v = self.unread_case(shape)
+            self.assertIn('WARN  "unread" in the quotes file', out, shape)
+            self.assertIn("list of row ids", out, shape)
+            self.assertNotIn("unknown row 'unread'", out)
+            self.assertIn(ac.UNREAD_UNSURE_NOTE, v["r1"]["note"], shape)
+
+    def test_unread_cite_keys_and_loose_row_ids_mark_the_rows(self):
+        for shape in (["alpha2020"], "r1", ["R1"], [" r1 "]):
+            out, v = self.unread_case(shape)
+            self.assertIn(ac.UNREAD_NOTE, v["r1"]["note"], shape)
+            self.assertNotIn(ac.UNREAD_UNSURE_NOTE, v["r1"]["note"], shape)
+            self.assertNotIn('WARN  "unread"', out, shape)
+
+    def test_unread_inside_a_row_marks_that_row(self):
+        out, v = self.unread_case([], r1={"quote": "a paraphrase that the paper never says at all", "unread": True})
+        self.assertIn(ac.UNREAD_NOTE, v["r1"]["note"])
+
+    def test_no_unread_adds_no_note_and_no_warn(self):
+        for shape in ([], None, False):
+            out, v = self.unread_case(shape)
+            self.assertNotIn('WARN  "unread"', out, shape)
+            self.assertNotIn("whole paper", v["r1"]["note"], shape)
+
     def test_list_item_without_quote_is_not_checked(self):
         out, _ = self.pipeline([{"row": "r1"}, {"row": "r2", "quote": None}])
         v = json.loads((self.tmp / "audits" / ".cache" / "verify.json").read_text(encoding="utf-8"))
