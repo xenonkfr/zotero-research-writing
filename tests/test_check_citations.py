@@ -2504,6 +2504,57 @@ class NumbersEveryReportedForm(NumbersBase):
                     self.assertIn("not compared", warns[0])
 
 
+class NumbersCommandsAndComments(NumbersBase):
+    # (results value, tex line, whether the tag matches)
+    CASES = (
+        # a formatting command around a number does not change its range
+        ("82.3", r"\textbf{81.4}--82.3", True), ("82.3", r"$81.4$--82.3", True), ("82.3", r"$81.4^{\pm 0.3}$--82.3", True),
+        ("82.3", r"$\mathbf{81.4}$--82.3", True), ("82.3", r"\num{81.4}--82.3", True),
+        ("82.3", r"\textcolor{red}{81.4}--82.3", True), ("82.3", r"\textbf{\underline{81.4}}--82.3", True),
+        ("82.3", r"\textbf{81.4}--\textbf{82.3}", True), ("-82.3", r"\textbf{81.4}--82.3", False),
+        # nor its sign
+        ("0.52", r"$-$\textbf{0.52}", False), ("-0.52", r"$-$\textbf{0.52}", True),
+        ("-0.52", r"$-\mathbf{0.52}$", True), ("-0.52", r"$-\num{0.52}$", True),
+        ("-0.52", r"$-$\textcolor{red}{0.52}", True), ("-0.52", r"-\textbf{\textit{0.52}}", True),
+        ("0.52", r"$-\mathbf{0.52}$", False), ("81.4", r"accuracy - \textbf{81.4}", True),
+        ("81.4", r"ours---\textbf{81.4}", True), ("2", r"$x^{-\text{1}}$ and 2", True),
+        # an argument that is not printed holds no number
+        ("20", r"\cellcolor{gray!20}25 & a", False), ("25", r"\cellcolor{gray!20}25 & a", True),
+        ("20", r"\textcolor{blue!20}{25}", False), ("25", r"\textcolor{blue!20}{25}", True),
+        ("0.9", r"\cellcolor[gray]{0.9}81.4", False), ("81.4", r"\cellcolor[gray]{0.9}81.4", True),
+        ("10", r"\rowcolor{gray!10} 81.4", False), ("10", r"\columncolor{gray!10} 81.4", False),
+        ("40", r"{\color{red!40} 81.4}", False), ("30", r"\colorbox{red!30}{81.4}", False),
+        ("2", r"\raisebox{2pt}{81.4}", False), ("3", r"\parbox[t]{3cm}{81.4}", False),
+        ("10", r"\rowcolors{2}{gray!10}{white} 81.4", False), ("81.4", r"\colorbox{red!30}{81.4}", True),
+    )
+
+    def test_tagged_lines(self):
+        for value, tex, ok in self.CASES:
+            with self.subTest(value=value, tex=tex):
+                res = f"| id | value |\n| - | - |\n| a | {value} |\n"
+                code, out = self.numbers(tex + " % [results: a]\n", results=res)
+                self.assertEqual(len(self.numwarns(out)), 0 if ok else 1, self.numwarns(out))
+
+    def test_a_commented_row_does_not_end_the_table(self):
+        head = "| id | value |\n| - | - |\n| a | 1 |\n"
+        for middle in ("<!-- | b | 2 | -->\n", "<!--\n| b | 2 |\n\n-->\n", "  <!-- note --> <!-- two -->\n"):
+            with self.subTest(middle=middle):
+                code, out = self.numbers("5 words % [results: x]\n", results=head + middle + "| x | 5 |\n")
+                self.assertEqual(self.numwarns(out), [])
+                code, out = self.numbers("2 words % [results: b]\n", results=head + middle + "| x | 5 |\n")
+                self.assertIn("tag names b, which is not in", self.numwarns(out)[0])
+        # a blank line still ends it, and a new header after a comment starts its own table
+        code, out = self.numbers("5 words % [results: x]\n", results=head + "\n<!-- c -->\n| x | 5 |\n")
+        self.assertEqual(len(self.numwarns(out)), 1)
+        other = head + "<!-- second -->\n| value | id |\n| - | - |\n| 5 | x |\n"
+        code, out = self.numbers("5 words % [results: x]\n", results=other)
+        self.assertEqual(self.numwarns(out), [])
+        other = head + "<!-- second -->\n| setting | n |\n| - | - |\n| a | 7 |\n"
+        code, out = self.numbers("1 word % [results: a]\n", results=other)
+        self.assertEqual(self.numwarns(out), [])
+        self.assertNotIn("duplicate", out)
+
+
 class NumbersByteIdentity(Tmp):
     def build(self, **cfg):
         root = self.tmp / "p"

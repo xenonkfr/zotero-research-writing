@@ -225,7 +225,9 @@ NUM_SEP = re.compile(
 NUM_MINUS = re.compile("(?<![0-9A-Za-z])(?:\\$-\\$|\\$\\\\text\\{-\\}\\$|\u2212|\u2013|--)(?=\\d)")
 # A dash after a percent sign joins the two ends of a range (81.4\%--82.3\%). A single "-" after
 # a "$" opens math (5\%$-3$) and stays a minus sign.
-NUM_RANGE = re.compile("(\\d(?:\\s|~|\\$|\\\\[,;!]|[{}])*\\\\?%)(?:[${}]*(?:--+|\u2013|\u2014)|[{}]*-+)(?=\\$?\\.?\\d)")
+# So does one after the "$" that closes a number: $81.4$--82.3.
+NUM_RANGE = re.compile("(\\d(?:\\s|~|\\$|\\\\[,;!]|[{}])*\\\\?%)(?:[${}]*(?:--+|\u2013|\u2014)|[{}]*-+)(?=\\$?\\.?\\d)"
+                       "|(\\d[\\s{}]*\\$)(?:--+|\u2013|\u2014)(?=\\$?\\.?\\d)")
 # The last group but one is a power of ten standing alone; the last is an e-notation exponent (3.2e-5).
 NUM_TOKEN = re.compile("(-)?(?:\x00(-?\\d+)|(?:(\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(\\.\\d+)?|(\\.\\d+))"
                        "(?:[eE]([+\\-\u2212]?\\d{1,4})(?![A-Za-z0-9_]))?)")
@@ -280,6 +282,14 @@ NUM_ROMAN_E = re.compile(r"(\d)(?:\s|~|\\[,;!])*" + _FONT + "\\{\\s*[eE]\\s*(?:\
                          r"(\d{1,4})(?:\s*\})?")
 NUM_SPACED_E = re.compile("(\\d)(?:\\s|~|\\\\[,;!])+[eE](?=[-+\u2212]\\d)")
 NUM_WRAPPED = re.compile("(?<![\\d.])(10\\s*\\}?\\s*\\$?\\s*\\^\\s*\\{\\s*)" + _FONT + "\\{\\s*([-+\u2212]?\\s*\\d*)\\s*\\}")
+# A formatting command around a number changes neither its sign nor its range, so it is
+# removed where a minus sign stands right before it or a range dash right after it.
+_STYLE = (r"(?:\\(?:textbf|textit|textrm|textsf|texttt|textsc|textmd|textup|textsl|text|emph|underline|uline"
+          r"|mathbf|mathrm|mathit|mathsf|mathtt|boldsymbol|bm|num)\s*\{\s*)+")
+_STYLED = r"((?:[-+\u2212]\s*)?(?:" + _N + r")(?:[eE][-+]?\d+)?(?:\s*\\%)?)((?:\s*\})+)"
+NUM_AFTER_SIGN = re.compile(
+    "(\\$(?:-|\\\\text\\{-\\})\\$|(?<![-0-9A-Za-z%}^_{])(?:--?|\u2212|\u2013)\\$?)" + _STYLE + _STYLED)
+NUM_BEFORE_RANGE = re.compile(r"(?<![\^_A-Za-z])(?<![\^_]\{)" + _STYLE + _STYLED + r"(?=\$?(?:--|\u2013|\u2014))")
 NUM_SUPER = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b"
 NUM_UNICODE_POWER = re.compile("(?<![\\d.])10([\u207a\u207b]?[" + NUM_SUPER[:10] + "]+)")
 NUM_SHOWN = 20  # numbers of a line quoted in a mismatch WARN
@@ -289,8 +299,10 @@ NUM_CMD = re.compile(r"\\(?:([A-Za-z]+)(\*?)|(.))")
 NUM_SKIP_ALL = frozenset((
     "label", "includegraphics", "input", "include", "usepackage", "documentclass", "begin", "end", "url",
     "hspace", "vspace", "setlength", "addtolength", "setcounter", "addtocounter", "resizebox", "scalebox",
-    "rule", "cline", "cmidrule"))
-NUM_SKIP_FIRST = frozenset(("href", "multicolumn", "multirow"))
+    "rule", "cline", "cmidrule", "rowcolors", "definecolor"))
+# the first argument is not printed: a link, a column count or a colour
+NUM_SKIP_FIRST = frozenset(("href", "multicolumn", "multirow", "cellcolor", "rowcolor", "columncolor", "color",
+                            "colorbox", "textcolor"))
 NUM_VERBATIM = re.compile(r"\\begin\s*\{(verbatim\*?|Verbatim\*?|lstlisting|minted|comment)\}")
 NUM_BEGIN_DOC = re.compile(r"\\begin\s*\{document\}")
 NUM_END_DOC = re.compile(r"\\end\s*\{document\}")
@@ -551,6 +563,12 @@ def siunitx_text(m):
     return " " + re.sub(r"(\(\d+\))|(" + _N + ")", lambda n: n.group(1) or f"{n.group(2)}e{k:+d}", mantissa) + f" {unit}"
 
 
+def unstyled(whole, sign, number, closing):
+    """sign and number without the commands around the number; braces that are not theirs stay."""
+    extra = closing.count("}") - (whole.count("{", len(sign)) - number.count("{"))
+    return sign + number + "}" * extra if extra >= 0 else whole
+
+
 def read_numbers(text, both=False):
     """(the numbers in a piece of tex or a results cell, whether a power of ten was not read,
     the numbers that no unread power can belong to).
@@ -566,6 +584,8 @@ def read_numbers(text, both=False):
     t = NUM_ROMAN_E.sub(r"\1e\2\3", t)
     t = NUM_SPACED_E.sub(r"\1e", t)
     t = NUM_WRAPPED.sub(r"\1\2", t)
+    t = NUM_BEFORE_RANGE.sub(lambda m: unstyled(m.group(0), "", m.group(1), m.group(2)), t)
+    t = NUM_AFTER_SIGN.sub(lambda m: unstyled(m.group(0), m.group(1), m.group(2), m.group(3)), t)
     t = NUM_SIUNITX.sub(siunitx_text, t)
     t = NUM_NUM.sub(siunitx_text, t)
     t = t.replace("{,}", ",")
@@ -594,7 +614,7 @@ def read_numbers(text, both=False):
     unread = bool(doubt)
     flags = iter(lone)
     t = NUM_ALONE.sub(lambda m: " " if next(flags) else f"\x00{ord(m.group(0)) - POWER_ZERO} ", merged_marks(t, doubt))
-    t = NUM_RANGE.sub(r"\1 ", t)
+    t = NUM_RANGE.sub(lambda m: (m.group(1) or m.group(2)) + " ", t)
     t = NUM_SEP.sub(" ", t)
     t = NUM_MINUS.sub("-", t)
     t = t.replace("$", " ")
@@ -744,7 +764,7 @@ def strip_skipped(line):
                 out.append(m.group(0))
         elif name in NUM_SKIP_FIRST:
             j = tex_skip_args(line, j, first_only=True)
-            out.append(" ")
+            out.append(r"\textrm" if name == "textcolor" else " ")  # what it colours is still styled text
         elif name in NUM_SKIP_ALL or "cite" in name.lower() or "ref" in name.lower():
             j = tex_skip_args(line, j, trim=name == "cmidrule")
             out.append(" ")
@@ -1384,17 +1404,20 @@ def results_tables(text, is_csv, skip_comments=False):
                                "rows": [(n, [c.strip() for c in r]) for n, r in data[1:] if r]})
         return tables
     cur = None
-    in_comment = False
+    comment_open = False  # followed also when comments are read
+    after_comment = None  # the number of rows cur had when a comment line was last passed
     for n, line in enumerate(text.splitlines(), 1):
+        bare = line[line.index("-->") + 3:] if comment_open and "-->" in line else "" if comment_open else line
+        bare = re.sub(r"<!--.*?-->", " ", bare)
+        hidden = comment_open or "<!--" in line
+        comment_open = "<!--" in bare or (comment_open and "-->" not in line)
         if skip_comments:
-            if in_comment:
-                in_comment = "-->" not in line
-                line = line[line.index("-->") + 3:] if not in_comment else ""
-            line = re.sub(r"<!--.*?-->", " ", line)
-            if "<!--" in line:
-                in_comment = True
-                line = line[:line.index("<!--")]
+            line = bare.split("<!--")[0]
         if not line.strip().startswith("|"):
+            # a line that is only a comment does not end the table
+            if hidden and not bare.split("<!--")[0].strip() and cur is not None:
+                after_comment = len(cur["rows"])
+                continue
             cur = None
             continue
         cells = cb_cells(line)
@@ -1403,8 +1426,18 @@ def results_tables(text, is_csv, skip_comments=False):
             if "id" in names:
                 cur = {"names": names, "col": names.index("id"), "line": n, "rows": []}
                 tables.append(cur)
+                after_comment = None
             continue
         if cells and all(re.fullmatch(r"[-:\s]*", c) for c in cells):
+            if after_comment is None or len(cur["rows"]) != after_comment + 1:
+                continue
+            # the first row after a comment has a separator under it: it heads a new table
+            n, cells = cur["rows"].pop()
+            names = [c.replace("`", "").replace("*", "").strip().lower() for c in cells]
+            cur = {"names": names, "col": names.index("id"), "line": n, "rows": []} if "id" in names else None
+            if cur:
+                tables.append(cur)
+            after_comment = None
             continue
         cur["rows"].append((n, cells))
     return tables

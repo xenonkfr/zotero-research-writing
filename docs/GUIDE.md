@@ -173,7 +173,7 @@ The checker warns when `results` or a `sources` path is set but missing, so a mo
 
 **The codebook says what each data column means.** It is a Markdown table (`templates/codebook.md`) with `Column | Meaning | Unit | File | Source`, and `/research-init` creates an empty one when you name a data folder. With `codebook` set, the checker reads the codebook and only the first line (the header row) of each `.csv` file named in `sources.data` or under a `sources.data` folder. It never reads data rows, sends nothing anywhere, and warns about every column that has no row with a meaning (never a FAIL, except a `codebook` value that is not a string; at most 50 CSV files and 5,000 folder entries are looked at). Parquet, Excel, JSON and TSV data are not checked. The writing commands never explain a column that has no written meaning: they leave `% TODO results [OI-n]` and add a `needs-author` item (with the register off, a `% TODO results` marker with no id).
 
-**Tagging numbers (opt-in).** With `"numbers": true` in `research.config.json`, the checker compares the numbers in your tex with the results file. Tag each number you copy from a row, on its line or on a comment line directly above it:
+**Tagging numbers (opt-in).** `/research-init --paper` turns this on for a new project; set `"numbers": false` to turn it off. An existing config is left as it is. With `"numbers": true` in `research.config.json`, the checker compares the numbers in your tex with the results file. Tag each number you copy from a row, on its line or on a comment line directly above it:
 
 ```
 Ours reaches 81.4\% accuracy. % [results: acc_ours_eb]

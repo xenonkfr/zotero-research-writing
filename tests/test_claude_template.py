@@ -151,8 +151,9 @@ class LayoutSkillTests(unittest.TestCase):
 
     def test_the_section_names_the_configured_paths(self):
         rule = skill_part("### The section's paths", "## Bind mode")
-        for key in ("`plan`", "`docs`", "`bibs`", "`open_items`", "research.config.json"):
+        for key in ("`plan`", "`docs`", "`bibs`", "`open_items`", "`audit.log`", "research.config.json"):
             self.assertIn(key, rule)
+        self.assertIn("Drop `audits-log.md` when `audit.log` is `false`", rule)
         self.assertIn("The section's paths", skill_part("## 2.", "## 3."))
         self.assertIn("The section's paths", skill_part("## Layout offer", "### The section's paths"))
 
