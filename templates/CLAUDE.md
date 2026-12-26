@@ -19,7 +19,7 @@ Where this plugin keeps things. Folders appear when their command first runs. Fu
 - `research.config.json`: every path the commands use (plan, docs, bibs, tex, results, sources).
 - `plan.md` (method in section 5, "Paper outline"), `decisions.md`, `verification.md`, `open-items.md`.
 - `bib/`: bib files and `bib_verification_log.md`. `checks/`: gap checks from `/find-gap`.
-- `reviews/`: `/mock-review` reports. `worklog.md`: `/revise` log. `figures/`: `/figure` outputs and scripts.
+- `reviews/`: `/mock-review` reports. `worklog.md`: `/revise` log. `figures/`: `/figure` writes its outputs and scripts here.
 - `audits/`: `/audit-citations` reports and cached paper text; git-ignored, local only, never commit.
 <!-- Your own folders, one line each: - folder/: what it holds -->
 

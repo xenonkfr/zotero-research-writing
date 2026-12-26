@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 NEW = HERE.parent / "scripts" / "check_citations.py"
 OLD = HERE / "fixtures" / "check_citations_v010.py"
 FIX = HERE / "fixtures"
+sys.path.insert(0, str(NEW.parent))
 
 BIB = "@article{a, title={A}}\n@article{b, title={B}}\n@article{c, title={C}}\n"
 
@@ -1736,10 +1737,10 @@ class NumbersTex(NumbersBase):
         self.assertEqual(self.numwarns(out),
                          ["WARN  numbers: main.tex:2: tag acc_ours expects 81.4; the line has 82.1, 5"])
 
-    def test_the_line_shows_at_most_five_numbers(self):
-        code, out = self.numbers("1 2 3 4 5 6 7 % [results: acc_ours]\n")
+    def test_the_line_shows_at_most_twenty_numbers(self):
+        code, out = self.numbers(" ".join(map(str, range(1, 23))) + " % [results: acc_ours]\n")
         self.assertEqual(self.numwarns(out), ["WARN  numbers: main.tex:1: tag acc_ours expects 81.4; the line has "
-                                              "1, 2, 3, 4, 5, ..."])
+                                              + ", ".join(map(str, range(1, 21))) + ", ..."])
 
     def test_tag_in_the_comment_block_above(self):
         tex = "% a note\n% [results: acc_ours]\n% more\nOurs reaches 81.4 here.\n"
@@ -2129,6 +2130,378 @@ class NumbersFixes(NumbersBase):
         res = "| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`\n"
         code, out = self.numbers("x\n", results=res, cfg={"sources": {"data": ["./"]}})
         self.assertEqual(self.numwarns(out), [])
+
+
+class NumbersScientific(NumbersBase):
+    def check(self, value, text):
+        """The numbers WARNs for one tagged line against a row holding value."""
+        res = f"| id | value |\n| - | - |\n| a | {value} |\n"
+        return self.numwarns(self.numbers(f"{text} % [results: a]\n", results=res)[1])
+
+    def same(self, value, texts):
+        mod = load_checker()
+        want = mod.value_tokens(value)
+        self.assertTrue(want, value)
+        for s in texts:
+            got = mod.line_tokens(mod.strip_skipped(s))[1]
+            self.assertTrue(all(any(mod.same_number(w, g) for g in got) for w in want), (value, s, want, got))
+
+    def differ(self, value, texts):
+        mod = load_checker()
+        want = mod.value_tokens(value)
+        self.assertTrue(want, value)
+        for s in texts:
+            got = mod.line_tokens(mod.strip_skipped(s))[1]
+            self.assertFalse(all(any(mod.same_number(w, g) for g in got) for w in want), (value, s, want, got))
+
+    FORMS = (r"$3.2\times10^{-5}$", r"$3.2 \times 10^{-5}$", r"3.2$\times$10$^{-5}$", r"$3.2\cdot10^{-5}$",
+             r"$3.2\,{\times}\,10^{-5}$", r"$3.2 \times {10}^{-5}$", r"$3.2\times10^{$-$5}$",
+             "$3.2\\times10^{\u22125}$", "3.2 \u00d7 10^{-5}", "3.2\u00d710\u207b\u2075",
+             r"3.2$\times$10\textsuperscript{-5}", r"$\mathbf{3.2}\times10^{-5}$", r"\num{3.2e-5}",
+             r"\num{3.2E-05}", r"\num{3.2d-5}", r"\num{3.2 e -5}", r"\num{3.2 \times 10^{-5}}",
+             r"\SI{3.2e-5}{\metre}", r"\qty{3.2e-5}{\second}", "3.2e-5", "3.2E-05", "3.2e\u22125",
+             "0.32e-4", r"$32\times10^{-6}$", "0.000032",
+             "3.2 x 10^-5", "3.2x10^-5", "3.2*10^-5", r"$3.2 x 10^{-5}$")
+    WRONG = (r"$3.2\times10^{-4}$", r"$3.2\times10^{5}$", r"$3.2\times10^{-50}$", r"\num{3.2e-4}",
+             r"\SI{3.2e5}{\metre}", "3.2e-4", "3.2e5", "3.2", "0.00032", r"$-3.2\times10^{-5}$",
+             r"$3.3\times10^{-5}$", r"$3.20\times10^{-5}$", r"$10^{-5}$")
+
+    def test_every_written_form_of_a_value_matches_every_other(self):
+        for value in (r"$3.2\times10^{-5}$", "3.2e-5", r"\num{3.2e-5}", "3.2E-05", "3.2 \u00d7 10\u207b\u2075",
+                      "0.000032"):
+            self.same(value, self.FORMS)
+
+    def test_a_wrong_exponent_or_mantissa_does_not_match(self):
+        for value in (r"$3.2\times10^{-5}$", "3.2e-5", "0.000032"):
+            self.differ(value, self.WRONG)
+        self.differ("3.2", (r"$3.2\times10^{-5}$", "3.2e-5", r"\num{3.2e2}"))
+
+    def test_a_plain_text_cell_with_x_or_star(self):
+        for cell in ("3.2 x 10^-5", "3.2*10^-5"):
+            self.assertEqual(self.check(cell, r"$3.2\times10^{-5}$"), [], cell)
+            self.assertEqual(len(self.check(cell, r"$3.2\times10^{-4}$")), 1, cell)
+        self.assertEqual(toks("a 3x4 grid, 2*5"), ["2", "5"])
+
+    def test_the_two_reported_lines(self):
+        w = self.check(r"$3.2\times10^{-5}$", r"$p=3.2\times10^{-4}$")
+        self.assertEqual(w, [r"WARN  numbers: main.tex:1: tag a expects $3.2\times10^{-5}$; the line has 3.2e-4"])
+        self.assertEqual(self.check("3.2e-5", r"\num{3.2e-5}"), [])
+
+    def test_integers_and_large_exponents(self):
+        self.same("300000", (r"$3\times10^{5}$", "3e5", r"3.0$\times$10$^5$", r"\num{3e+5}"))
+        self.same("3e5", ("300,000", r"300{,}000", r"$3\times 10^5$"))
+        self.differ("3e5", ("30000", "3000000", "3", r"$3\times10^{4}$"))
+        self.differ("15", ("1.50e1",))
+
+    def test_a_power_of_ten_alone(self):
+        for value in (r"$10^{-4}$", "1e-4", "0.0001"):
+            self.same(value, (r"$10^{-4}$", r"learning rate $10^{-4}$.", "1e-4", "0.0001"))
+        self.same("1.0e-04", (r"$10^{-4}$", r"$1.0\times10^{-4}$"))
+        self.differ("1.0e-04", ("1e-4",))  # written digits differ, as 81.4 and 81.40 do
+        for value in (r"$10^{-4}$", "1e-4", "1.0e-04", "0.0001"):
+            self.differ(value, (r"$10^{-3}$", r"$10^{4}$", r"$-10^{-4}$", r"$2^{-4}$", r"$x^{-4}$"))
+        self.assertEqual(self.check(r"$10^{-4}$", r"rate $10^{-4}$"), [])
+        self.assertEqual(self.check("1e-4", r"rate $10^{-3}$"),
+                         ["WARN  numbers: main.tex:1: tag a expects 1e-4; the line has 10^-3"])
+
+    def test_an_exponent_shared_by_a_group(self):
+        for s in (r"$(3.2\pm0.1)\times10^{-5}$", r"$3.2 \pm 0.1 \times 10^{-5}$",
+                  r"$\left(3.2\pm 0.1\right)\times 10^{-5}$", r"\num{3.2 +- 0.1 e-5}", r"\num{3.2\pm0.1e-5}",
+                  r"$3.2^{\pm0.1}\times10^{-5}$", r"$(0.1--3.2)\times10^{-5}$"):
+            self.same("3.2e-5", (s,))
+            self.same("1e-6", (s,))
+            self.differ("3.2", (s,))
+        self.same("3.2e-5", (r"\num{3.2(1)e-5}", r"$3.2^{+0.1}_{-0.2}\times10^{-5}$",
+                             r"$3.2_{\pm0.1}\times10^{-5}$", r"$3.2^{*}\times10^{-5}$"))
+        self.same("2e-5", (r"$1\times10^{-5}$--$2\times10^{-5}$", r"$1\times10^{-5}--2\times10^{-5}$",
+                           "1e-5--2e-5", "1e-5 to 2e-5"))
+        self.differ("-2e-5", (r"$1\times10^{-5}--2\times10^{-5}$", "1e-5--2e-5"))
+
+    def test_untagged_scientific_numbers(self):
+        res = "| id | value |\n| - | - |\n| a | 3.2e-5 |\n"
+        out = self.numbers("p is $3.2\\times10^{-5}$.\nq is 4.1e-3.\ngrid $\\times10^{-3}$\n", results=res)[1]
+        self.assertIn("INFO  numbers: 2 in the tex; 0 tagged (0 do not match), 1 untagged match a results value, "
+                      "1 match none:", out)
+        self.assertIn("       main.tex:2: 4.1e-3", out)
+
+    def test_words_that_look_like_exponents_stay_silent(self):
+        for s in ("H100e5", r"\texttt{3e4a}", "x_1e5", "2nd", "3east", "0x1e5", r"a\cite{x2e5}"):
+            self.assertEqual(toks(s), [], s)
+
+
+class NumbersListFixes(NumbersBase):
+    def test_a_range_with_percent_signs_is_not_negative(self):
+        for s in (r"81.4\%--82.3\%", r"81.4\%-82.3\%", "81.4%\u201382.3%", r"$81.4\%$--$82.3\%$",
+                  r"81.4\,\%--82.3\,\%", "81.4~\\%--82.3"):
+            self.assertEqual(toks(s), ["81.4", "82.3"], s)
+        self.assertEqual(toks(r"up 5\% -3\% down"), ["5", "-3"])
+        self.assertEqual(toks(r"5\% & -3"), ["5", "-3"])
+        res = "| id | value |\n| - | - |\n| hi | 82.3 |\n"
+        self.assertEqual(self.numwarns(self.numbers("81.4\\%--82.3\\%. % [results: hi]\n", results=res)[1]), [])
+
+    def test_a_deviation_in_a_superscript_keeps_the_main_value(self):
+        for s in (r"$81.4^{\pm0.3}$", r"$81.4^{\pm 0.3}$", r"81.4$^{\pm0.3}$", r"$81.4^{$\pm$0.3}$"):
+            self.assertEqual(toks(s), ["81.4", "0.3"], s)
+        for s in (r"$81.4^{+.3}_{-.2}$", r"$81.4^{+0.3}_{\text{-}0.2}$", r"81.4$^{+0.3}_{\mathrm{-}0.2}$",
+                  r"$81.4_{-.2}^{+.3}$", r"$81.4^{+0.3\%}_{-0.2\%}$"):
+            self.assertEqual(toks(s), ["81.4"], s)
+        self.assertEqual(self.numwarns(self.numbers("$81.4^{\\pm0.3}$ % [results: acc_ours]\n")[1]), [])
+
+    def test_a_number_after_a_math_symbol_command_is_read(self):
+        for s in (r"$\approx81.4$", r"$\sim81.4$", r"$\leq81.4$", r"$\ge81.4$", r"$\to81.4$", r"$\cdot81.4$"):
+            self.assertEqual(toks(s), ["81.4"], s)
+        for s in (r"\foo2", r"\approxx2", r"\tofu3"):
+            self.assertEqual(toks(s), [], s)
+
+    def paths(self, command, files=None):
+        res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{command}`\n"
+        return self.numwarns(self.numbers("x\n", results=res, files=files)[1])
+
+    def test_an_option_value_with_a_slash_is_not_a_path(self):
+        for arg in ("--model meta-llama/Llama-3-8B", "--model Qwen/Qwen2.5-7B", "--split train/test",
+                    "-m org/name", "--tag a/b/c"):
+            self.assertEqual(self.paths(f"python code/make.py {arg}"), [], arg)
+
+    def test_a_path_after_an_option_is_still_checked(self):
+        for arg in ("--config code/gone.yaml", "-u code/gone.py", "--out data/gone/", "--in ../gone",
+                    "--in /gone/dir"):
+            self.assertEqual(len(self.paths(f"python code/make.py {arg}")), 1, arg)
+        w = self.paths("python code/make.py --dir other/sub", files={"other/sub/x.txt": "x"})
+        self.assertEqual(len(w), 1)
+        self.assertIn("not under a sources folder", w[0])
+
+    def test_a_wildcard_source_path(self):
+        def warns(path, files=None):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `{path}`\n"
+            return self.numwarns(self.numbers("x\n", results=res, files=files)[1])
+        for p in ("data/run*.csv", "data/*", "data/run?.csv", "data/**/*.csv"):
+            self.assertEqual(warns(p), [], p)
+        self.assertEqual(warns("data/run[1].csv", {"data/run[1].csv": "a\n"}), [])
+        self.assertEqual(warns("data/gone*.csv"), ["WARN  numbers: results.md:5: Source path data/gone*.csv not found"])
+        w = warns("notes/*.md", {"notes/x.md": "n\n"})
+        self.assertEqual(len(w), 1)
+        self.assertIn("not under a sources folder", w[0])
+        for p in ("../*.csv", "data/../../*.csv", "C:/x/*.csv"):
+            self.assertIn("outside the project", warns(p)[0], p)
+
+    def test_source_line_forms(self):
+        for start in ("Source:", "**Source:**", "**Source**:", "__Source__:", "*Source*:", "- Source:",
+                      "* **Source**:", "1. Source:", "  + Source:"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\n{start} `data/gone.csv`\n"
+            self.assertEqual(len(self.numwarns(self.numbers("x\n", results=res)[1])), 1, start)
+        for start in ("Not a Source:", "- not the Source:", "Sources of error:", "| Source:"):
+            res = f"| id | value |\n| - | - |\n| a | 1 |\n\n{start} `data/gone.csv`\n"
+            self.assertEqual(self.numwarns(self.numbers("x\n", results=res)[1]), [], start)
+
+    def test_template_example_beside_a_live_table_without_an_id_column(self):
+        tpl = (HERE.parent / "templates" / "results.md").read_text(encoding="utf-8")
+        res = tpl + "\n| name | value |\n| - | - |\n| a | 1 |\n"
+        want = ["WARN  numbers: results.md has no table with an id column; numbers not checked"]
+        for tex in ("x 5\n", "x 5 % [results: a]\n"):
+            self.assertEqual(self.numwarns(self.numbers(tex, results=res)[1]), want, tex)
+
+    def test_the_mismatch_line_shows_a_value_past_the_fifth_number(self):
+        w = self.numwarns(self.numbers("1 2 3 4 5 6 82.1 % [results: acc_ours]\n")[1])
+        self.assertEqual(w, ["WARN  numbers: main.tex:1: tag acc_ours expects 81.4; the line has "
+                             "1, 2, 3, 4, 5, 6, 82.1"])
+
+
+class NumbersUnreadPowers(NumbersBase):
+    UNREAD_LINE = "not compared: the line has a power of ten that could not be read"
+
+    def warns(self, value, text):
+        res = f"| id | value |\n| - | - |\n| a | {value} |\n"
+        return self.numwarns(self.numbers(f"{text} % [results: a]\n", results=res)[1])
+
+    def one_warn(self, value, text):
+        w = self.warns(value, text)
+        self.assertEqual(len(w), 1, (value, text, w))
+        return w[0]
+
+    def test_a_wrong_exponent_never_passes_silently(self):
+        cases = [(r"$10^{-5}$--$3\times10^{-3}$", r"$10^{-2}$--$3\times10^{-3}$"),
+                 (r"$p<10^{-5}$ ($n=5$)", r"$p<10^{-2}$ ($n=5$)"),
+                 (r"81.4 ($10^{-5}$)", r"81.4 ($10^{-4}$)")]
+        for left in (r"3.2_{0.1}", r"3.2^{\ddagger}", r"3.2\mathbin{\times}", r"3.2\text{ x }", r"3.2\cdotp",
+                     r"3.2\ast", "3.2X", r"3.2\%\times", "3.2~[0.1,0.4]\\times", r"3.2\mathbin{\pm}0.1\times",
+                     r"3.2\mathbin{\otimes}"):
+            signed = left.endswith(("\\times", "times}", "x }", "cdotp", "ast", "X", "otimes}"))
+            tail = "10^{-5}$" if signed else r"\times10^{-5}$"
+            text = "$" + left + tail
+            cases.append((text, text.replace("-5}", "-4}")))
+        for value, tex in cases:
+            self.one_warn(value, tex)
+            self.one_warn("3.2" if value.startswith("$3.2") else value, tex)
+
+    def test_an_exponent_that_is_not_a_plain_integer(self):
+        for text in (r"$10^{-2.5}$", r"$10^{-k}$", r"$10^{n}$", "10^45"):
+            self.one_warn("10", text)
+            self.assertIn(self.UNREAD_LINE, self.one_warn("1e-3", text), text)
+
+    def test_an_unread_power_in_the_value_cell(self):
+        for value in (r"$3.2_{0.1}\times10^{-5}$", r"$10^{-k}$"):
+            w = self.one_warn(value, "3.2 and 0.1 and 10")
+            self.assertIn("has a power of ten that could not be read; not compared", w)
+
+    def test_a_mark_on_ten_is_not_a_power(self):
+        for text in (r"10$^{*}$", r"$10^{\circ}$", r"10\textsuperscript{th}", r"$10^{\dagger}$", r"10$^{\text{a,b}}$"):
+            self.assertEqual(self.warns("10", text), [], text)
+
+    def test_the_mismatch_warn_shows_the_powers(self):
+        self.assertTrue(self.one_warn("10", r"10$^{2}$").endswith("expects 10; the line has 10^2"))
+        self.assertTrue(self.one_warn("0.0001", r"$10^{-3}$").endswith("the line has 10^-3"))
+
+    def test_a_power_that_stands_alone_is_read(self):
+        for text in (r"rate $10^{-4}$", r"$\eta=10^{-4}$", r"$\approx 10^{-4}$", r"of 10$^{-4}$", r"$O(10^{-4})$",
+                     r"a & $10^{-4}$ \\", r"we use a $10^{-4}$ rate", r"$(10^{-4}, 10^{-4})$", r"$10^{\text{-4}}$",
+                     r"\multicolumn{2}{c}{$10^{-4}$}", r"$\lambda \in \{10^{-4}\}$", r"$10^{\,-4}$"):
+            self.assertEqual(self.warns("1e-4", text), [], text)
+
+    def test_forms_that_still_warned_on_a_correct_line(self):
+        for text in (r"$3.2~(0.1)\times10^{-5}$", r"$3.2\mathrm{e}{-5}$", r"$3.2\text{e}-5$",
+                     r"$3.2(1)\times10^{-5}$", r"$3.2_{(0.1)}\times10^{-5}$", r"$3.2\times10^{\text{-5}}$",
+                     r"$3.2\times10^{\mathrm{-5}}$", r"$3.2 \left(0.1\right) \times 10^{-5}$"):
+            self.assertEqual(self.warns("3.2e-5", text), [], text)
+            self.assertEqual(len(self.warns("3.2e-6", text)), 1, text)
+        for value in ("1.5e-3", "2.5e-3"):
+            self.assertEqual(self.warns(value, r"$1.5-2.5\times10^{-3}$"), [])
+
+    def test_a_range_whose_ends_may_differ_in_scale(self):
+        for value in ("100", "3e4", "100e4"):
+            self.assertEqual(self.warns(value, r"steps 100--$3\times10^{4}$"), [], value)
+        self.one_warn("1e3", r"steps 100--$3\times10^{4}$")
+        self.one_warn("0.1", r"$(0.1--3.2)\times10^{-5}$")
+
+    def test_a_range_cell_matches_the_same_text(self):
+        cell = r"$1$--$3\times10^{-5}$"
+        self.assertEqual(self.warns(cell, cell), [])
+        self.one_warn(cell, cell.replace("-5", "-4"))
+
+    def test_a_minus_after_a_percent_sign_in_math_stays_negative(self):
+        for s in (r"5\%$-3$", r"$5\%$$-3\%$"):
+            self.assertEqual(toks(s), ["5", "-3"], s)
+
+
+class NumbersReviewFixes(NumbersBase):
+    def paths(self, command, files=None):
+        res = f"| id | value |\n| - | - |\n| a | 1 |\n\nSource: `data/runs.csv`, made by `{command}`\n"
+        return self.numwarns(self.numbers("x\n", results=res, files=files)[1])
+
+    def test_every_value_of_an_option_follows_one_rule(self):
+        for args in ("--model facebook/opt-1.3b", "--model EleutherAI/pythia-1.4b", "--model microsoft/phi-1.5B",
+                     "--models org/a org/b", "--models facebook/opt-1.3b Qwen/Qwen2.5-7B org/c"):
+            self.assertEqual(self.paths(f"python code/make.py {args}"), [], args)
+        w = self.paths("python code/make.py --inputs org/a data/gone.csv code/gone/")
+        self.assertEqual(len(w), 2, w)
+
+    def linked(self):
+        """A project whose data/out is a link to a folder outside it."""
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        (out / "secret.csv").write_text("x\n", encoding="utf-8")
+        self.project({"data/in/a.csv": "x\n"})
+        link = self.tmp / "data" / "out"
+        try:
+            if os.name == "nt":
+                import _winapi
+                _winapi.CreateJunction(str(out), str(link))
+            else:
+                os.symlink(out, link, target_is_directory=True)
+        except (OSError, ImportError, AttributeError):
+            self.skipTest("cannot make a link")
+        self.addCleanup(lambda: os.rmdir(link) if os.name == "nt" else os.unlink(link))
+        return out
+
+    def test_a_wildcard_never_lists_a_folder_outside_the_project(self):
+        out = self.linked().resolve()
+        mod = load_checker()
+        real_scandir, listed = os.scandir, []
+
+        def spy(path="."):
+            listed.append(Path(path).resolve())
+            return real_scandir(path)
+
+        src = {"data": ["data"]}
+        with unittest.mock.patch.object(os, "scandir", spy):
+            for p in ("data/out/*.csv", "data/o*/secret.csv", "data/*/*.csv", "data/**/*.csv", "data/**"):
+                mod.source_problem(self.tmp, p, src)
+        self.assertTrue(listed)
+        self.assertFalse([p for p in listed if p == out or out in p.parents], listed)
+        self.assertIn("outside the project", mod.source_problem(self.tmp, "data/out/*.csv", src))
+        self.assertIn("outside the project", mod.source_problem(self.tmp, "data/o*/secret.csv", src))
+        self.assertIsNone(mod.source_problem(self.tmp, "data/*/*.csv", src))
+        self.assertIsNone(mod.source_problem(self.tmp, "data/**/*.csv", src))
+
+
+# Each entry: (results value, tex line, outcome). "ok": no WARN. "warn": one WARN, either kind.
+# "unread": the WARN says the value was not compared.
+def both(left, right, *plain):
+    """The same form on both sides: right exponent ok, wrong exponent warns."""
+    return [(left, left, "ok" if right else "unread"), (left, left.replace("-5", "-4"), "warn")] + [
+        (p, left.replace("-5", "-4"), "warn") for p in plain]
+
+
+CASES = (
+    # a wrong exponent in a form that is read, or that cannot be
+    both(r"$3.2\times10^{-5}$", True, "3.2") + both("3.2e-5", True, "3.2")
+    + both(r"$3.2\mathrm{e-5}$", True, "3.2") + both(r"$3.2\text{e-5}$", True, "3.2")
+    + both("3.2 e-5", True, "3.2") + both(r"$3.2\mathrm{e}{-5}$", True) + both(r"$3.2\text{e}-5$", True)
+    + both(r"$10^{-5}$--$3\times10^{-3}$", True) + both(r"$p<10^{-5}$ ($n=5$)", True)
+    + [c for form in (r"$3.2_{0.1}\times10^{-5}$", r"$3.2^{\ddagger}\times10^{-5}$", r"$3.2\mathbin{\times}10^{-5}$",
+                      r"$3.2\text{ x }10^{-5}$", r"$3.2\cdotp10^{-5}$", r"$3.2\ast10^{-5}$", "$3.2X10^{-5}$",
+                      r"$3.2\%\times10^{-5}$", r"$3.2~[0.1,0.4]\times10^{-5}$", r"$3.2\mathbin{\pm}0.1\times10^{-5}$",
+                      r"$3.2\mathbin{\otimes}10^{-5}$") for c in both(form, False, "3.2")]
+    + [("3.2e-5", t, "ok") for t in (
+        r"$3.2~(0.1)\times10^{-5}$", r"$3.2(1)\times10^{-5}$", r"$3.2_{(0.1)}\times10^{-5}$",
+        r"$3.2\times10^{\text{-5}}$", r"$3.2\times10^{\mathrm{-5}}$", r"$3.2 \mathrm{e-5}$", r"$3.2\,e-5$")]
+    + [("1.5e-3", r"$1.5-2.5\times10^{-3}$", "ok"), ("100", r"steps 100--$3\times10^{4}$", "ok"),
+       ("3e4", r"steps 100--$3\times10^{4}$", "ok"), ("10", r"10$^{2}$", "warn"), ("0.0001", r"$10^{-3}$", "warn"),
+       ("5", r"5\%$-3$", "ok"), ("-3", r"5\%$-3$", "ok"), ("82.3", r"81.4\%--82.3\%", "ok"),
+       ("81.4", r"$81.4^{\pm0.3}$", "ok"), ("81.4", r"$\approx81.4$", "ok")]
+    # a plain value beside powers it has nothing to do with
+    + [("81.4", t + " & 81.4 \\\\", "ok") for t in (
+        r"\multirow{2}{*}{$10^{-4}$}", r"\cellcolor{gray!20}$10^{-4}$", r"\multirow{3}{*}{$3\times10^{-4}$}",
+        r"\rowcolor{gray!10} $10^{-4}$", r"\textcolor{blue!50}{$10^{-4}$}", r"Loss ($\times10^{-3}$)",
+        r"Time ($\times 10^3$ s)", r"MSE $\times10^{2}$ $\downarrow$", r"$\alpha\cdot10^{-4}$", r"$n\times10^{4}$",
+        r"$O(10^n)$", r"$\{1,3\}\times10^{-4}$", r"\texttt{run\_1e-4}", r"\texttt{lr1e-4}", r"\texttt{exp-1e-4}")]
+    + [("81.4", t, "ok") for t in (
+        r"At the $10^\text{th}$ epoch it reaches 81.4.", r"At the $10^\mathrm{th}$ epoch: 81.4.",
+        r"the 10$^{\rm th}$ epoch gives 81.4", r"the $10^{\textit{th}}$ run, 81.4", r"81.4, with $\alpha\cdot10^{-4}$",
+        r"81.4 (over $10^{4}$ runs)", r"81.4\% at $\times10^{3}$ scale")]
+    + [("3e-4", r"\multirow{3}{*}{$3\times10^{-4}$} & 81.4", "ok"), ("1e-4", r"\cellcolor{gray!20}$10^{-4}$", "ok"),
+       ("1e-4", r"\multirow{2}{*}{$10^{-4}$} & 81.4", "ok"), ("1e-4", "**$10^{-4}$**", "ok")]
+    + [("10", t, "ok") for t in (r"10$^{*}$", r"10$^{\dagger}$", r"10$^{1,2}$", r"$10^\mathrm{th}$",
+                                  r"10$^{\rm th}$", r"$\times 10^{-3}$ and 10")]
+    # the value itself is what the unread power belongs to
+    # a number right before a power may be multiplied by it: 3.2 10^{-5}, 3.2\mymul10^{-5}
+    + [("3.2", t, "unread") for t in (r"$3.2 10^{-4}$", r"$3.2~10^{-4}$", r"$3.2\mymul10^{-4}$")]
+    + [("81.4", t, "ok") for t in (r"$81.4 \le 10^{4}$", r"$81.4 \to 10^{4}$")]
+    # the 10 of a power that is not read is no plain number; a value with an exponent is not compared
+    + [("10", t, "warn") for t in (r"$10^{-2.5}$", r"$10^{-k}$", r"$10^{n}$", "10^45", r"\SI{3.2}{10^5\metre}")]
+    + [("1e-5", t, "unread") for t in (r"$10^{-2.5}$", r"$10^{-k}$", "10^45")]
+    + [("10", r"$x^{10^{-3}}$", "warn"), ("3.2e5", r"\SI{3.2}{10^5\metre}", "ok"), ("3.2e4", r"\SI{3.2}{10^5\metre}", "warn"),
+       ("3.2", r"$3.2\times10^{-k}$", "unread"), ("3.2e-5", r"$3.2\times10^{-k}$", "unread"),
+       ("3.2e-3", r"Loss ($\times10^{-3}$) & 3.2", "unread"), (r"$10^{-k}$", "10", "unread")]
+)
+
+
+class NumbersEveryReportedForm(NumbersBase):
+    def test_tagged_lines(self):
+        res = "| id | value |\n| - | - |\n" + "".join(f"| r{i} | {v} |\n" for i, (v, _, _) in enumerate(CASES))
+        tex = "".join(f"{t} % [results: r{i}]\n" for i, (_, t, _) in enumerate(CASES))
+        code, out = self.numbers(tex, results=res)
+        got = {}
+        for line in self.numwarns(out):
+            m = re.match(r"WARN  numbers: main\.tex:(\d+): (.*)", line)
+            if m:
+                got.setdefault(int(m.group(1)) - 1, []).append(m.group(2))
+        self.assertEqual(code, 0)
+        for i, (value, text, want) in enumerate(CASES):
+            warns = got.get(i, [])
+            with self.subTest(value=value, tex=text):
+                self.assertEqual(len(warns), 0 if want == "ok" else 1, warns)
+                if want == "unread":
+                    self.assertIn("not compared", warns[0])
 
 
 class NumbersByteIdentity(Tmp):

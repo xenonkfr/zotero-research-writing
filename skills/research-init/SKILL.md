@@ -37,7 +37,7 @@ research.config.json  CLAUDE.md  plan.md  decisions.md  open-items.md  verificat
 bib/references_papers.bib  bib/references_web.bib  bib/bib_verification_log.md
 ```
 
-- **Never overwrite.** If a file exists, leave it and report it. For an existing `CLAUDE.md`: if the file does not mention `research.config.json`, append the template's "Research workflow" and "Layout" sections; if it does mention it, do the "Layout offer" below.
+- **Never overwrite.** If a file exists, leave it and report it. For an existing `CLAUDE.md`: if the file does not mention `research.config.json`, append the template's "Research workflow" and "Layout" sections, but leave "Layout" out when the file already has a `Layout` heading (any level), and write its paths as in "The section's paths" below; if it does mention it, do the "Layout offer" below.
 - Fill the placeholders: `<PROJECT_TITLE>`, `<COLLECTION>`, `<PDF_FOLDER>`, `<TODAY>` (YYYY-MM-DD), and the `venues` and `sources` lists in `research.config.json`. Use forward slashes or escaped backslashes in JSON paths.
 - Create an empty `checks/` folder with a `.gitkeep`.
 - **Codebook.** If `sources.data` is non-empty, copy `${CLAUDE_PLUGIN_ROOT}/templates/codebook.md` to `codebook.md` in the first `sources.data` entry's folder. If that entry is a file, use its folder instead; if it is a file at the root, use the root. Use the project root instead when that folder resolves outside the project root (an absolute path, a `../` path or a link out), or when `git check-ignore -q <folder>/codebook.md` exits 0 (the codebook is hand-written and must be versioned; say so in the report). If the codebook file exists, do not overwrite it. Set `codebook` to that path only if this run wrote `research.config.json`; if the config already existed, do not edit it, and show the user the line to add (`"codebook": "<path>"`). The stub holds only the header row; do not fill in column names from the data.
@@ -84,13 +84,21 @@ Use it when the directory already has `.tex` or `.bib` files, or the user says "
 
 ## Layout offer
 
-For a project whose `CLAUDE.md` already exists. The section is a map of where the plugin keeps things; it is added only with the user's yes.
+For an existing `CLAUDE.md` that step 2 does not append to: one that already mentions `research.config.json`, and any in adopt mode. The section is a map of where the plugin keeps things; the offer adds it only with the user's yes.
 
 1. If `CLAUDE.md` has a Markdown heading whose text is exactly `Layout` (any level), skip the offer and say the file already has one.
-2. Build the section from the `## Layout` section of `${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.md`. List the project's top-level folders that the map does not name. Skip folders whose name starts with `.` and folders git ignores (`git check-ignore -q -- "<folder>"` exits 0; the `--` stops a name that starts with `-` being read as an option). If the directory is not a git repository, skip that check. List at most 10 folders; if there are more, say how many were left out.
+2. Build the section from the `## Layout` section of `${CLAUDE_PLUGIN_ROOT}/templates/CLAUDE.md`, with its paths written as in "The section's paths" below. List the project's top-level folders that the map does not name. Skip folders whose name starts with `.` and folders git ignores (`git check-ignore -q -- "<folder>"` exits 0; the `--` stops a name that starts with `-` being read as an option). If the directory is not a git repository, skip that check. List at most 10 folders; if there are more, say how many were left out.
 3. Show the section, with one line ``- `<folder>/`: <what it holds>`` for each listed folder, and ask in one message: add it to the end of `CLAUDE.md`? And what does each listed folder hold (or skip it)?
 4. Only on an explicit yes, append the section at the end of `CLAUDE.md` after one blank line. Include a folder line only with the user's own description; drop the other folder lines, and never write `<what it holds>` into the file. Change no other text. Without a yes, write nothing.
 5. Never describe a folder yourself, from its name or its contents.
+
+### The section's paths
+
+The template names the default paths. Before you show or append the section, make its lines match the project's `research.config.json`:
+
+- Where `plan`, `docs`, `bibs` or `open_items` holds another path than the template's line, write the configured path instead. Name each bib file where it is (for example `refs.bib` in the root), and keep `bib_verification_log.md` at its own path.
+- Drop `open-items.md` when `open_items` is `""` or `false`.
+- Change paths only. Keep the descriptions.
 
 ## Bind mode (`/research-init bind [collection name]`)
 
