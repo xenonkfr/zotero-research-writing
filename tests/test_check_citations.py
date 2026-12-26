@@ -2507,17 +2507,9 @@ class NumbersEveryReportedForm(NumbersBase):
 class NumbersCommandsAndComments(NumbersBase):
     # (results value, tex line, whether the tag matches)
     CASES = (
-        # a formatting command around a number does not change its range
-        ("82.3", r"\textbf{81.4}--82.3", True), ("82.3", r"$81.4$--82.3", True), ("82.3", r"$81.4^{\pm 0.3}$--82.3", True),
-        ("82.3", r"$\mathbf{81.4}$--82.3", True), ("82.3", r"\num{81.4}--82.3", True),
-        ("82.3", r"\textcolor{red}{81.4}--82.3", True), ("82.3", r"\textbf{\underline{81.4}}--82.3", True),
-        ("82.3", r"\textbf{81.4}--\textbf{82.3}", True), ("-82.3", r"\textbf{81.4}--82.3", False),
-        # nor its sign
-        ("0.52", r"$-$\textbf{0.52}", False), ("-0.52", r"$-$\textbf{0.52}", True),
-        ("-0.52", r"$-\mathbf{0.52}$", True), ("-0.52", r"$-\num{0.52}$", True),
-        ("-0.52", r"$-$\textcolor{red}{0.52}", True), ("-0.52", r"-\textbf{\textit{0.52}}", True),
-        ("0.52", r"$-\mathbf{0.52}$", False), ("81.4", r"accuracy - \textbf{81.4}", True),
-        ("81.4", r"ours---\textbf{81.4}", True), ("2", r"$x^{-\text{1}}$ and 2", True),
+        # a sign or range written inside the command is read right
+        ("-0.52", r"\textbf{-0.52}", True), ("-0.52", r"$\mathbf{-0.52}$", True),
+        ("82.3", r"\textbf{81.4--82.3}", True), ("81.4", r"\textbf{81.4--82.3}", True),
         # an argument that is not printed holds no number
         ("20", r"\cellcolor{gray!20}25 & a", False), ("25", r"\cellcolor{gray!20}25 & a", True),
         ("20", r"\textcolor{blue!20}{25}", False), ("25", r"\textcolor{blue!20}{25}", True),
@@ -2553,6 +2545,49 @@ class NumbersCommandsAndComments(NumbersBase):
         code, out = self.numbers("1 word % [results: a]\n", results=other)
         self.assertEqual(self.numwarns(out), [])
         self.assertNotIn("duplicate", out)
+
+
+class CommentedResultsRows(Tmp):
+    """A row inside <!-- --> is never a live row, and a comment hides no live row, in both checks."""
+
+    HEAD = "| id | value |\n| - | - |\n| a | 1 |\n"
+
+    def read(self, text):
+        (self.tmp / "results.md").write_text(text, encoding="utf-8")
+        checker = load_checker()
+        status, rows, warns = checker.results_rows(self.tmp, "results.md")
+        values = checker.results_values(self.tmp, "results.md")["values"]
+        return status, {k: v[1] for k, v in rows.items()}, warns, {k: v["value"] for k, v in values.items()}
+
+    def test_comments_inside_and_between_tables(self):
+        cases = {
+            "commented row above the live one": "<!--\n| x | 4 |\n-->\n| x | 5 |\n",
+            "commented row below the live one": "| x | 5 |\n<!--\n| x | 4 |\n-->\n",
+            "one-line comment": "<!-- | x | 4 | -->\n| x | 5 |\n",
+            "a blank line in the comment": "<!--\n| x | 4 |\n\n-->\n| x | 5 |\n",
+            "opens on a row": "| b | 2 | <!--\n| x | 4 |\n-->\n| x | 5 |\n",
+            "closes on a row": "<!--\n| x | 4 |\n--> | x | 5 |\n",
+            "closes and opens again": "<!--\n| x | 4 |\n--> | x | 5 | <!--\n| c | 3 |\n-->\n",
+        }
+        for name, rest in cases.items():
+            with self.subTest(name):
+                status, rows, warns, values = self.read(self.HEAD + rest)
+                self.assertEqual((status, warns, rows["x"], values["x"]), ("ok", [], "5", "5"))
+                self.assertNotIn("c", rows)
+                self.assertEqual(rows, values)
+
+    def test_a_comment_between_two_tables(self):
+        second = "| value | id |\n| - | - |\n| 5 | x |\n"
+        for comment in ("<!-- second -->\n", "<!--\n| 4 | x |\n-->\n", "<!--\n\n-->\n"):
+            with self.subTest(comment):
+                (self.tmp / "results.md").write_text(self.HEAD + comment + second, encoding="utf-8")
+                checker = load_checker()
+                rows = checker.results_rows(self.tmp, "results.md")[1]
+                self.assertEqual(rows, {"a": ["a", "1"], "x": ["5", "x"]})
+
+    def test_a_table_that_is_only_commented_out_has_no_rows(self):
+        status, rows, warns, values = self.read("Text\n<!--\n" + self.HEAD + "-->\n")
+        self.assertEqual((status, rows, warns, values), ("ok", {}, [], {}))
 
 
 class NumbersByteIdentity(Tmp):

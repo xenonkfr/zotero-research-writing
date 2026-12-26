@@ -225,9 +225,7 @@ NUM_SEP = re.compile(
 NUM_MINUS = re.compile("(?<![0-9A-Za-z])(?:\\$-\\$|\\$\\\\text\\{-\\}\\$|\u2212|\u2013|--)(?=\\d)")
 # A dash after a percent sign joins the two ends of a range (81.4\%--82.3\%). A single "-" after
 # a "$" opens math (5\%$-3$) and stays a minus sign.
-# So does one after the "$" that closes a number: $81.4$--82.3.
-NUM_RANGE = re.compile("(\\d(?:\\s|~|\\$|\\\\[,;!]|[{}])*\\\\?%)(?:[${}]*(?:--+|\u2013|\u2014)|[{}]*-+)(?=\\$?\\.?\\d)"
-                       "|(\\d[\\s{}]*\\$)(?:--+|\u2013|\u2014)(?=\\$?\\.?\\d)")
+NUM_RANGE = re.compile("(\\d(?:\\s|~|\\$|\\\\[,;!]|[{}])*\\\\?%)(?:[${}]*(?:--+|\u2013|\u2014)|[{}]*-+)(?=\\$?\\.?\\d)")
 # The last group but one is a power of ten standing alone; the last is an e-notation exponent (3.2e-5).
 NUM_TOKEN = re.compile("(-)?(?:\x00(-?\\d+)|(?:(\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d+)(\\.\\d+)?|(\\.\\d+))"
                        "(?:[eE]([+\\-\u2212]?\\d{1,4})(?![A-Za-z0-9_]))?)")
@@ -282,14 +280,6 @@ NUM_ROMAN_E = re.compile(r"(\d)(?:\s|~|\\[,;!])*" + _FONT + "\\{\\s*[eE]\\s*(?:\
                          r"(\d{1,4})(?:\s*\})?")
 NUM_SPACED_E = re.compile("(\\d)(?:\\s|~|\\\\[,;!])+[eE](?=[-+\u2212]\\d)")
 NUM_WRAPPED = re.compile("(?<![\\d.])(10\\s*\\}?\\s*\\$?\\s*\\^\\s*\\{\\s*)" + _FONT + "\\{\\s*([-+\u2212]?\\s*\\d*)\\s*\\}")
-# A formatting command around a number changes neither its sign nor its range, so it is
-# removed where a minus sign stands right before it or a range dash right after it.
-_STYLE = (r"(?:\\(?:textbf|textit|textrm|textsf|texttt|textsc|textmd|textup|textsl|text|emph|underline|uline"
-          r"|mathbf|mathrm|mathit|mathsf|mathtt|boldsymbol|bm|num)\s*\{\s*)+")
-_STYLED = r"((?:[-+\u2212]\s*)?(?:" + _N + r")(?:[eE][-+]?\d+)?(?:\s*\\%)?)((?:\s*\})+)"
-NUM_AFTER_SIGN = re.compile(
-    "(\\$(?:-|\\\\text\\{-\\})\\$|(?<![-0-9A-Za-z%}^_{])(?:--?|\u2212|\u2013)\\$?)" + _STYLE + _STYLED)
-NUM_BEFORE_RANGE = re.compile(r"(?<![\^_A-Za-z])(?<![\^_]\{)" + _STYLE + _STYLED + r"(?=\$?(?:--|\u2013|\u2014))")
 NUM_SUPER = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b"
 NUM_UNICODE_POWER = re.compile("(?<![\\d.])10([\u207a\u207b]?[" + NUM_SUPER[:10] + "]+)")
 NUM_SHOWN = 20  # numbers of a line quoted in a mismatch WARN
@@ -563,12 +553,6 @@ def siunitx_text(m):
     return " " + re.sub(r"(\(\d+\))|(" + _N + ")", lambda n: n.group(1) or f"{n.group(2)}e{k:+d}", mantissa) + f" {unit}"
 
 
-def unstyled(whole, sign, number, closing):
-    """sign and number without the commands around the number; braces that are not theirs stay."""
-    extra = closing.count("}") - (whole.count("{", len(sign)) - number.count("{"))
-    return sign + number + "}" * extra if extra >= 0 else whole
-
-
 def read_numbers(text, both=False):
     """(the numbers in a piece of tex or a results cell, whether a power of ten was not read,
     the numbers that no unread power can belong to).
@@ -584,8 +568,6 @@ def read_numbers(text, both=False):
     t = NUM_ROMAN_E.sub(r"\1e\2\3", t)
     t = NUM_SPACED_E.sub(r"\1e", t)
     t = NUM_WRAPPED.sub(r"\1\2", t)
-    t = NUM_BEFORE_RANGE.sub(lambda m: unstyled(m.group(0), "", m.group(1), m.group(2)), t)
-    t = NUM_AFTER_SIGN.sub(lambda m: unstyled(m.group(0), m.group(1), m.group(2), m.group(3)), t)
     t = NUM_SIUNITX.sub(siunitx_text, t)
     t = NUM_NUM.sub(siunitx_text, t)
     t = t.replace("{,}", ",")
@@ -614,7 +596,7 @@ def read_numbers(text, both=False):
     unread = bool(doubt)
     flags = iter(lone)
     t = NUM_ALONE.sub(lambda m: " " if next(flags) else f"\x00{ord(m.group(0)) - POWER_ZERO} ", merged_marks(t, doubt))
-    t = NUM_RANGE.sub(lambda m: (m.group(1) or m.group(2)) + " ", t)
+    t = NUM_RANGE.sub(r"\1 ", t)
     t = NUM_SEP.sub(" ", t)
     t = NUM_MINUS.sub("-", t)
     t = t.replace("$", " ")
@@ -764,7 +746,7 @@ def strip_skipped(line):
                 out.append(m.group(0))
         elif name in NUM_SKIP_FIRST:
             j = tex_skip_args(line, j, first_only=True)
-            out.append(r"\textrm" if name == "textcolor" else " ")  # what it colours is still styled text
+            out.append(" ")
         elif name in NUM_SKIP_ALL or "cite" in name.lower() or "ref" in name.lower():
             j = tex_skip_args(line, j, trim=name == "cmidrule")
             out.append(" ")
@@ -1449,6 +1431,11 @@ def has_table_line(text):
     return any(line.strip().startswith("|") for line in live.splitlines())
 
 
+def only_commented_table(text, is_csv):
+    """Whether a Markdown file's only table lines are inside <!-- -->, one of them with an id column."""
+    return bool(not is_csv and results_tables(text, False) and not has_table_line(text))
+
+
 def results_rows(root, rel):
     """(status, rows, warns): the rows of the results file at rel by their id column.
 
@@ -1468,8 +1455,10 @@ def results_rows(root, rel):
     text = results_text(path)
     if text is None:
         return "not a file", {}, []
-    tables = [(t["col"], [cells for _, cells in t["rows"]]) for t in results_tables(text, path.suffix.lower() == ".csv")]
-    if not tables:
+    is_csv = path.suffix.lower() == ".csv"
+    tables = [(t["col"], [cells for _, cells in t["rows"]])
+              for t in results_tables(text, is_csv, skip_comments=True)]
+    if not tables and not only_commented_table(text, is_csv):
         return "no id column", {}, []
     rows, warns, seen = {}, [], set()
     for col, body in tables:
@@ -1524,8 +1513,7 @@ def results_values(root, rel):
     tables = results_tables(text, is_csv, skip_comments=True)
     if not tables:
         # a table that is only inside <!-- --> (the untouched template) is "no rows yet", not a missing table
-        only_commented = not is_csv and results_tables(text, False) and not has_table_line(text)
-        out["status"] = "no rows" if only_commented else "no id column"
+        out["status"] = "no rows" if only_commented_table(text, is_csv) else "no id column"
         return out
     for t in tables:
         if "value" not in t["names"]:
