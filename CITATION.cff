@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "zotero-research: source-verified research and paper writing on top of Zotero"
+type: software
+authors:
+  - family-names: "Fazlee Rabbi"
+    given-names: "Kazi"
+    alias: xenonkfr
+    orcid: "https://orcid.org/0009-0001-6434-0683"
+version: 0.7.1
+date-released: "2026-12-30"
+repository-code: "https://github.com/xenonkfr/zotero-research-writing"
+keywords:
+  - zotero
+  - research
+  - literature-review
+  - bibtex
+  - citations
+  - latex
+  - paper-writing
