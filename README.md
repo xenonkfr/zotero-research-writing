@@ -1,5 +1,7 @@
 # zotero-research
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25816621.svg)](https://doi.org/10.5281/zenodo.25816621)
+
 A Claude Code plugin for source-verified research on top of Zotero:
 
 - **Find research gaps.** It searches your Zotero libraries first, then arXiv, Crossref, Semantic Scholar and venue pages, and writes a dated check with a verdict per novelty claim.
@@ -173,7 +175,7 @@ Facts come only from sources opened in the session. Bib entries are built from f
 
 ## How to cite
 
-If you use this plugin in your research, please cite it. Use **Cite this repository** on the GitHub page, or see [`CITATION.cff`](CITATION.cff).
+If you use this plugin in your research, please cite it. Use **Cite this repository** on the GitHub page, or see [`CITATION.cff`](CITATION.cff). The DOI [10.5281/zenodo.25816621](https://doi.org/10.5281/zenodo.25816621) covers all versions and opens the latest one; to cite the exact version you used, take its own DOI from that page.
 
 ## License
 
