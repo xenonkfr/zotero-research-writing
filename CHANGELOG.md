@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 (2026-12-30)
+
+Added
+
+- `CITATION.cff`, so GitHub shows "Cite this repository", and a "How to cite" section in the README. No change to the skills, scripts or hooks.
+
 ## 0.7.0 (2026-12-26)
 
 Added

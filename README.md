@@ -171,6 +171,10 @@ Facts come only from sources opened in the session. Bib entries are built from f
 - `claude plugin validate --strict .` checks the manifests, the hook and the skills.
 - `claude plugin eval . --scaffold` runs the eval suite in `evals/` with the Zotero server mocked. It starts real Claude sessions, so it uses tokens.
 
+## How to cite
+
+If you use this plugin in your research, please cite it. Use **Cite this repository** on the GitHub page, or see [`CITATION.cff`](CITATION.cff).
+
 ## License
 
 MIT (`LICENSE`), except the files adapted from PaperOrchestra, which are under Apache-2.0 (`LICENSE-APACHE`). `NOTICE` lists the third-party work.
